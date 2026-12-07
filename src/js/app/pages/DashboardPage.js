@@ -59,6 +59,25 @@ var DOT_GAP = 9;
 // press twice deliberately, short enough that a pocket press later does nothing.
 var CONFIRM_MS = 4000;
 
+// A room with more tiles than its grid holds scrolls DOWN inside the room, a
+// grid-full at a time, while left/right moves between rooms. The bar on the
+// right edge sits in the gap beside the tiles, so it costs no tile width.
+var SCROLLBAR_W = 3;
+
+// The screen the watch reopens on: the room you last used. HA can still claim
+// the opening screen for something urgent (a print, the doorbell, being away)
+// by naming it in default_screen; otherwise this wins.
+var LAST_SCREEN_KEY = 'dashboard_last_screen';
+
+var rememberScreen = function(title) {
+  if (!title) { return; }
+  try { localStorage.setItem(LAST_SCREEN_KEY, String(title)); } catch (e) { /* best effort */ }
+};
+
+var recallScreen = function() {
+  try { return localStorage.getItem(LAST_SCREEN_KEY); } catch (e) { return null; }
+};
+
 var colours = {
   bg: 'black',
   // A dark header instead of the old bright blue bar: the tiles are the
@@ -158,12 +177,18 @@ class DashboardPage extends BasePage {
         super(options);
         this.screens = [];
         this.screenIndex = 0;
+        this.pageIndex = 0;
         this.tileIndex = 0;
         this.tileViews = [];
         this.armed = null;
         this.armedTimer = null;
         this.headerText = null;
-        this.pickedDefault = false;
+        // Until the wearer touches something, the opening screen follows HA's
+        // default_screen (or the last room used) as fresh data arrives. The
+        // first render usually comes from the phone's cache of the previous
+        // launch, so locking in that stale choice opened the wrong screen.
+        this.userMoved = false;
+        this.defaultKey = null;
         this.screensKey = null;
         this.flashTimer = null;
     }
@@ -248,14 +273,18 @@ class DashboardPage extends BasePage {
         // and name the one to open on, so "what the watch shows first" is
         // template logic in HA rather than something baked into the app.
         //
-        // Only honoured on the first render: after that the cursor belongs to
+        // Only honoured until the wearer presses, taps or swipes: after that the cursor belongs to
         // whoever is holding the watch, and yanking them to another screen
         // mid-scroll because a sensor changed would be hostile.
-        if (!this.pickedDefault) {
-            this.pickedDefault = true;
+        if (!this.userMoved) {
+            this.defaultKey = String(entity.attributes.default_screen || '').trim();
+            // An empty default_screen means "nothing urgent", and then the
+            // room you last used is where you land.
             var wanted = entity.attributes.default_screen;
+            if (wanted === '' || (typeof wanted === 'string' && !wanted.trim())) { wanted = null; }
             var index = this.indexOfScreen(wanted);
-            if (index !== -1) { this.screenIndex = index; }
+            if (index === -1) { index = this.indexOfScreen(recallScreen()); }
+            if (index !== -1) { this.screenIndex = index; this.pageIndex = 0; }
         }
 
         if (this.screenIndex >= this.screens.length) {
@@ -356,7 +385,12 @@ class DashboardPage extends BasePage {
 
         var size = wind.size();
         var grid = this.gridFor(screen);
-        var tiles = (screen.tiles || []).slice(0, grid.cols * grid.rows);
+        var perPage = grid.cols * grid.rows;
+        var allTiles = screen.tiles || [];
+        var pages = Math.max(1, Math.ceil(allTiles.length / perPage));
+        if (this.pageIndex >= pages) { this.pageIndex = pages - 1; }
+        if (this.pageIndex < 0) { this.pageIndex = 0; }
+        var tiles = allTiles.slice(this.pageIndex * perPage, (this.pageIndex + 1) * perPage);
 
         if (this.tileIndex >= tiles.length) {
             this.tileIndex = 0;
@@ -469,7 +503,58 @@ class DashboardPage extends BasePage {
             });
         }
 
+        // Scroll bar: only when the room runs past one grid. The track is the
+        // whole grid height and the thumb is this page's share of it, so "there
+        // is more below" and "how far down am I" read at a glance.
+        if (pages > 1) {
+            var trackY = HEADER_H + GAP;
+            var trackH = gridH - GAP * 2;
+            var thumbH = Math.max(12, Math.floor(trackH / pages));
+            var thumbY = trackY + Math.floor((trackH - thumbH) * this.pageIndex / (pages - 1));
+            wind.add(new UI.Rect({
+                position: new Vector2(size.x - SCROLLBAR_W, trackY),
+                size: new Vector2(SCROLLBAR_W, trackH),
+                backgroundColor: colours.tile,
+            }));
+            wind.add(new UI.Rect({
+                position: new Vector2(size.x - SCROLLBAR_W, thumbY),
+                size: new Vector2(SCROLLBAR_W, thumbH),
+                backgroundColor: colours.headerAccent,
+            }));
+        }
+
         this.refreshTiles();
+    }
+
+    /**
+     * @returns {number} how many grid-fulls the current screen's tiles span.
+     */
+    pageCount() {
+        var screen = this.currentScreen();
+        if (!screen) { return 1; }
+        var grid = this.gridFor(screen);
+        return Math.max(1, Math.ceil((screen.tiles || []).length / (grid.cols * grid.rows)));
+    }
+
+    /**
+     * Scrolls within the current room. Returns false at either end, so the
+     * caller decides whether running off the end means "next room" (buttons)
+     * or "stay put" (a swipe).
+     */
+    changePage(delta, selectLast) {
+        var next = this.pageIndex + delta;
+        if (next < 0 || next >= this.pageCount()) { return false; }
+        this.userMoved = true;
+        this.disarm();
+        this.pageIndex = next;
+        this.tileIndex = 0;
+        this.render();
+        if (selectLast && this.tileViews.length) {
+            this.tileIndex = this.tileViews.length - 1;
+            this.refreshTiles();
+        }
+        this.subscribeToScreen();
+        return true;
     }
 
     /**
@@ -644,8 +729,24 @@ class DashboardPage extends BasePage {
                 return;
             }
 
+            if (!self.userMoved && self.defaultChanged()) {
+                self.loadScreens();
+                return;
+            }
+
             self.refreshTiles();
         });
+    }
+
+    /**
+     * @returns {boolean} whether HA now names a different opening screen than
+     *   the one this launch last honoured.
+     */
+    defaultChanged() {
+        var dashboardId = this.appState.dashboard_entity || DEFAULT_DASHBOARD_ENTITY;
+        var entity = (this.appState.ha_state_dict || {})[dashboardId];
+        if (!entity || !entity.attributes) { return false; }
+        return String(entity.attributes.default_screen || '').trim() !== this.defaultKey;
     }
 
     /**
@@ -676,16 +777,20 @@ class DashboardPage extends BasePage {
      */
     moveSelection(delta) {
         if (!this.tileViews.length) { return; }
+        this.userMoved = true;
         this.disarm();
 
         var next = this.tileIndex + delta;
 
         if (next >= this.tileViews.length) {
+            // Further down the same room first, then on to the next room.
+            if (this.changePage(1)) { return; }
             if (this.screens.length > 1) {
                 return this.changeScreen(1);
             }
             next = 0;
         } else if (next < 0) {
+            if (this.changePage(-1, true)) { return; }
             if (this.screens.length > 1) {
                 return this.changeScreen(-1, true);
             }
@@ -704,10 +809,16 @@ class DashboardPage extends BasePage {
      */
     changeScreen(delta, selectLast) {
         if (this.screens.length < 2) { return; }
+        this.userMoved = true;
         this.disarm();
         this.screenIndex = (this.screenIndex + delta + this.screens.length) % this.screens.length;
         this.tileIndex = 0;
+        // Backing up off the top of a room lands at the bottom of the previous
+        // one, so the buttons walk every tile in order in both directions.
+        this.pageIndex = selectLast ? this.pageCount() - 1 : 0;
         this.render();
+        var here = this.currentScreen();
+        rememberScreen(here && here.title);
         if (selectLast && this.tileViews.length) {
             this.tileIndex = this.tileViews.length - 1;
             this.refreshTiles();
@@ -728,6 +839,7 @@ class DashboardPage extends BasePage {
 
         var index = this.indexOfRect(hit);
         if (index === -1) { return; }
+        this.userMoved = true;
 
         // A tap both moves the selection and fires, so the highlight always
         // agrees with what just happened.
@@ -751,10 +863,13 @@ class DashboardPage extends BasePage {
                 // backwards when there is a previous screen to go to.
                 if (this.screenIndex > 0) { return this.changeScreen(-1); }
                 return this.menu.hide();
+            // Up and down scroll WITHIN the room; only left and right change
+            // rooms, so a vertical flick never drops you somewhere else.
+            // At either end of a room a vertical swipe does nothing.
             case 'up':
-                return this.moveSelection(1);
+                return this.changePage(1);
             case 'down':
-                return this.moveSelection(-1);
+                return this.changePage(-1, false);
         }
     }
 
@@ -881,6 +996,8 @@ class DashboardPage extends BasePage {
 
     fire(tile) {
         var self = this;
+        var here = this.currentScreen();
+        rememberScreen(here && here.title);
 
         // Tiles can drive the APP as well as the house. That is what lets the
         // navigation itself be defined in Home Assistant rather than hardcoded

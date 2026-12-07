@@ -7,6 +7,29 @@ are documented here. Format follows [Keep a Changelog](https://keepachangelog.co
 Upstream releases are not repeated here; this file starts where the fork diverges
 (upstream 2.0).
 
+## [2.11] - 2026-12-07
+
+### Changed
+- **Screens are rooms now.** Swipe left and right between Home, Living, Kitchen, Dining, Office,
+  Bedroom, Basement, Garage and More; each room carries its own lights, blinds, scenes and music,
+  most-used first. The Lights, Scenes and House screens are gone (everything on them moved into a
+  room; Find Phone and Guest WiFi moved to More). Defined in `examples/pebble_dashboard.yaml`,
+  live on HA as `/config/packages/pebble_dashboard.yaml`.
+- A screen can now hold more tiles than its grid: up and down scroll within the room a grid-full
+  at a time, with a scroll bar on the right edge. The buttons walk every tile in order and roll
+  into the next room at the end. Vertical swipes never change rooms.
+- The app reopens on the room you last used (remembered on the phone). HA's `default_screen` now
+  only names a screen when something urgent should take over (Print, Door, Garage open, Away) and
+  is empty otherwise.
+- The opening screen follows fresh HA data until the wearer presses, taps or swipes. It used to
+  lock in on the first render, which comes from the phone's cache of the previous launch.
+- Home's Vacuum tile reads the P10 (the Roborock S7 is unavailable).
+- `Constants.appVersion` read 2.9 through 2.10; it now matches the release.
+
+### Added
+- `script.pebble_living_off` (in the package): Living Room "All off" stops the fire and vibey
+  loops first and waits for them to exit, because they restore warm white as they stop.
+
 ## [2.10] - 2026-11-19
 
 ### Changed

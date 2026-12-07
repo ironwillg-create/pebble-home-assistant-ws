@@ -27,7 +27,16 @@
 #   target     optional; passed to the service call
 #   confirm    optional; true = arm on first press, fire on the second
 #
-# layout is "COLSxROWS". Tiles beyond cols*rows are ignored.
+# layout is "COLSxROWS" and is ONE grid-full. A screen may carry more tiles
+# than that: the watch (2.11+) scrolls them up and down inside the screen,
+# with a bar on the right edge, while left/right moves between screens.
+#
+# ROOMS (2026-12-07, session 261206-azure-lagoon): the screens are rooms, not
+# kinds of thing. Swipe to the room you are in and everything for it is there:
+# its lights, blinds, scenes and music, most-used first. The watch reopens on
+# the room you last used; default_screen only names a screen when something
+# urgent should take over (a print, the doorbell, being away, the garage open)
+# and is empty otherwise.
 #
 # LABEL LENGTH: a 3-column status tile is about 62 px wide and fits roughly six
 # characters at gothic-14. Longer labels wrap and the second line is clipped, so
@@ -62,6 +71,8 @@ template:
         state: >
           {{ states('sensor.adventurer_5m_current_print_state') | default('idle', true) }}
         attributes:
+          # Empty unless something urgent should take the opening screen; the
+          # watch then reopens on the last room used.
           default_screen: >
             {% if states('sensor.adventurer_5m_current_print_state') in ['printing', 'paused'] %}
               Print
@@ -69,10 +80,10 @@ template:
                  or is_state('binary_sensor.worthington_doorbell_person_detected', 'on')
                  or is_state('binary_sensor.worthington_doorbell_package_delivered', 'on') %}
               Door
+            {% elif states('sensor.garage_door_stable_last_known_state') in ['open', 'partial_or_moving'] %}
+              Garage
             {% elif not is_state('person.will_garza', 'home') %}
               Away
-            {% else %}
-              Home
             {% endif %}
 
           screens: >
@@ -94,60 +105,133 @@ template:
                  "map": {"on": "OPEN", "off": "Shut"}, "alert": "on"},
                 {"label": "Freezer","entity": "binary_sensor.kitchen_refrigerator_freezer_door", "type": "value",
                  "map": {"on": "OPEN", "off": "Shut"}, "alert": "on"},
-                {"label": "Vacuum", "entity": "sensor.roborock_s7_status", "type": "value"},
+                {"label": "Vacuum", "entity": "vacuum.p10_pro_ultra", "type": "value"},
                 {"label": "Down",   "entity": "sensor.services_down", "type": "value",
                  "map": {"0": "None"}, "alert": "1", "action": "app.entity"}
               ]
             } %}
 
-            {% set lights = {
-              "title": "Lights",
+            {# ---------------- Rooms ----------------
+               Each room is one screen; past six tiles it scrolls down.
+               Order inside a room: the things you reach for most come first,
+               single lamps and ceiling modes further down. #}
+
+            {% set living = {
+              "title": "Living",
               "layout": "2x3",
               "tiles": [
-                {"label": "MBR Ceiling", "entity": "light.wall_dimmer_switch"},
-                {"label": "Salt Lamp",   "entity": "light.master_bedroom_bedroom_ealt_lamp"},
-                {"label": "Dome Lamp",   "entity": "light.living_room_dome_lamp"},
-                {"label": "Cone Lamp",   "entity": "light.h14c1_2"},
-                {"label": "Bankers",     "entity": "light.living_room_banker_s_lamp"},
-                {"label": "Range",       "entity": "light.kitchen_range_light"}
+                {"label": "All off",  "action": "script.pebble_living_off"},
+                {"label": "Ceiling",  "entity": "light.living_room_lights"},
+                {"label": "Fire",     "entity": "input_boolean.living_room_fire"},
+                {"label": "Movie",    "action": "script.movie_time"},
+                {"label": "Blinds",   "entity": "cover.living_room_blinds"},
+                {"label": "Music",    "entity": "media_player.wiim_mini", "action": "media_player.media_play_pause"},
+                {"label": "Bankers",  "entity": "light.living_room_banker_s_lamp"},
+                {"label": "Dome",     "entity": "light.living_room_dome_lamp"},
+                {"label": "Cone",     "entity": "light.h14c1_2"},
+                {"label": "Table",    "entity": "light.living_room_table_lamp"},
+                {"label": "Credenza", "entity": "light.living_room_credenza_bulb"},
+                {"label": "Vibey",    "entity": "input_boolean.living_room_vibey"},
+                {"label": "Downlight","action": "script.lr_ceiling_set_mode", "data": {"target": "downlight"}},
+                {"label": "Ring",     "action": "script.lr_ceiling_set_mode", "data": {"target": "ring"}},
+                {"label": "Both",     "action": "script.lr_ceiling_set_mode", "data": {"target": "both"}}
               ]
             } %}
 
-            {% set scenes = {
-              "title": "Scenes",
+            {% set kitchen = {
+              "title": "Kitchen",
               "layout": "2x3",
               "tiles": [
-                {"label": "Goodnight",  "action": "script.mbr_goodnight"},
-                {"label": "Morning",    "action": "script.good_morning"},
-                {"label": "Movie",      "action": "script.movie_time"},
-                {"label": "Reading",    "action": "script.mbr_reading"},
-                {"label": "Fire",       "action": "script.bedside_fire"},
-                {"label": "Find Phone", "action": "script.find_my_phone"}
+                {"label": "Range Lt", "entity": "light.kitchen_range_light"},
+                {"label": "Blinds",   "entity": "cover.kitchen_blinds"},
+                {"label": "Oven",     "entity": "sensor.kitchen_range_machine_state", "type": "value",
+                 "map": {"ready": "Off", "run": "ON", "preheat": "Heat"}, "alert": "run"},
+                {"label": "Fridge",   "entity": "binary_sensor.kitchen_refrigerator_fridge_door", "type": "value",
+                 "map": {"on": "OPEN", "off": "Shut"}, "alert": "on"},
+                {"label": "Freezer",  "entity": "binary_sensor.kitchen_refrigerator_freezer_door", "type": "value",
+                 "map": {"on": "OPEN", "off": "Shut"}, "alert": "on"}
               ]
             } %}
 
-            {% set house = {
-              "title": "House",
+            {% set dining = {
+              "title": "Dining",
               "layout": "2x3",
               "tiles": [
-                {"label": "MBR Blinds",  "entity": "cover.master_bedroom_blinds"},
-                {"label": "LR Blinds",   "entity": "cover.living_room_blinds"},
-                {"label": "Kit Blinds",  "entity": "cover.kitchen_blinds"},
-                {"label": "Vac Start",   "entity": "vacuum.roborock_s7", "action": "vacuum.start"},
-                {"label": "Vac Dock",    "entity": "vacuum.roborock_s7", "action": "vacuum.return_to_base"},
-                {"label": "Guest WiFi",  "entity": "switch.worthington_gardens_eero_guest_network", "confirm": true}
+                {"label": "Music",    "entity": "media_player.dining_room_amp", "action": "media_player.media_play_pause"},
+                {"label": "Vacuum",   "entity": "vacuum.p10_pro_ultra", "type": "value"},
+                {"label": "Vac Start","entity": "vacuum.p10_pro_ultra", "action": "vacuum.start"},
+                {"label": "Vac Dock", "entity": "vacuum.p10_pro_ultra", "action": "vacuum.return_to_base"}
               ]
             } %}
 
-            {# Services: the colour IS the reading, so a whole estate fits on
-               two screens instead of one service per tile. Selecting a tile
-               opens its detail page. Uptime lives in Kuma and the systems
-               dashboard, but neither is on your wrist, and "is anything down"
-               is exactly the question you want answered without a laptop. #}
+            {% set office = {
+              "title": "Office",
+              "layout": "2x3",
+              "tiles": [
+                {"label": "Blinds",   "entity": "cover.third_reality_inc_3rsb015bz_cover_2"},
+                {"label": "Status Lt","entity": "light.office_office_status_light"},
+                {"label": "PCs",      "entity": "switch.computers_plug", "confirm": true},
+                {"label": "PC Power", "entity": "sensor.computers_plug_power", "type": "value", "unit": "W"}
+              ]
+            } %}
 
+            {% set bedroom = {
+              "title": "Bedroom",
+              "layout": "2x3",
+              "tiles": [
+                {"label": "Goodnight","action": "script.mbr_goodnight"},
+                {"label": "Ceiling",  "entity": "light.wall_dimmer_switch"},
+                {"label": "Bedside",  "entity": "light.master_bedroom_bedside_lamps"},
+                {"label": "Blinds",   "entity": "cover.master_bedroom_blinds"},
+                {"label": "Reading",  "action": "script.mbr_reading"},
+                {"label": "Fire",     "entity": "input_boolean.bedside_fire"},
+                {"label": "Will",     "entity": "light.master_bedroom_will_beside_bulb"},
+                {"label": "Isabelle", "entity": "light.master_bedroom_isabelle_bedside_bulb"},
+                {"label": "Salt Lamp","entity": "light.master_bedroom_bedroom_ealt_lamp"},
+                {"label": "Vibey",    "entity": "input_boolean.master_bedroom_vibey"},
+                {"label": "Morning",  "action": "script.good_morning"},
+                {"label": "Temp",     "entity": "sensor.sonoff_temp_humidity_sensor_temperature", "type": "value", "unit": "F"},
+                {"label": "Downlight","action": "script.mbr_lights_downlight"},
+                {"label": "Ring",     "action": "script.mbr_lights_ring"},
+                {"label": "Both",     "action": "script.mbr_lights_both"}
+              ]
+            } %}
 
-            {# The car only surfaces two things worth knowing, so it shares a
-               screen rather than owning one. #}
+            {% set basement = {
+              "title": "Basement",
+              "layout": "2x3",
+              "tiles": [
+                {"label": "Washer",   "entity": "binary_sensor.washer_running", "type": "value",
+                 "map": {"on": "Running", "off": "Idle"}},
+                {"label": "Dryer",    "entity": "binary_sensor.dryer_running", "type": "value",
+                 "map": {"on": "Running", "off": "Idle"}},
+                {"label": "Temp",     "entity": "sensor.sonoff_temp_humidity_sensor_temperature_2", "type": "value", "unit": "F"},
+                {"label": "Humidity", "entity": "sensor.sonoff_temp_humidity_sensor_humidity_2", "type": "value", "unit": "%"},
+                {"label": "Status Lt","entity": "light.basement_basement_status_light"}
+              ]
+            } %}
+
+            {# Garage: the door state comes from the stable last-known sensor
+               rather than the raw MQTT one, so a sleeping Shelly reads "Shut"
+               instead of decaying to unknown; Data says whether to trust it.
+               Door controls confirm, because they move a physical door. #}
+            {% set garage = {
+              "title": "Garage",
+              "layout": "2x3",
+              "tiles": [
+                {"label": "Door",     "entity": "sensor.garage_door_stable_last_known_state", "type": "value",
+                 "map": {"closed": "Shut", "open": "OPEN", "partial_or_moving": "Part"}, "alert": "open"},
+                {"label": "Close",    "entity": "cover.garage_door_controller_garage_door",
+                 "action": "cover.close_cover", "confirm": true},
+                {"label": "Ceiling",  "entity": "light.garage_ceiling_lights"},
+                {"label": "Side Lts", "entity": "switch.garage_side_lights_one"},
+                {"label": "Back Wall","entity": "switch.garage_garage_back_wall_lights"},
+                {"label": "Toggle",   "action": "button.press",
+                 "target": {"entity_id": "button.garage_door_controller_trigger"}, "confirm": true},
+                {"label": "Data",     "entity": "sensor.garage_door_shelly_data_freshness", "type": "value",
+                 "map": {"fresh": "OK", "stale": "Old"}, "alert": "stale"}
+              ]
+            } %}
 
             {% set print = {
               "title": "Print",
@@ -194,22 +278,19 @@ template:
 
             {% set more = {
               "title": "More",
-              "layout": "2x2",
+              "layout": "2x3",
               "tiles": [
-                {"label": "Assist",   "action": "app.assist"},
-                {"label": "Refresh",  "action": "app.refresh"},
-                {"label": "Browse",   "action": "app.menu"},
-                {"label": "Settings", "action": "app.settings"}
+                {"label": "Assist",     "action": "app.assist"},
+                {"label": "Refresh",    "action": "app.refresh"},
+                {"label": "Find Phone", "action": "script.find_my_phone"},
+                {"label": "Guest WiFi", "entity": "switch.worthington_gardens_eero_guest_network", "confirm": true},
+                {"label": "Browse",     "action": "app.menu"},
+                {"label": "Settings",   "action": "app.settings"}
               ]
             } %}
 
             {# Alerts: built from whatever is actually wrong right now, and it
-               does not exist at all when nothing is.
-
-               This replaced two screens that listed all 30 monitored services.
-               An inventory of green tiles is something you learn to stop
-               reading, and it buries the one red tile that mattered. Naming a
-               thing only when it needs you is the whole point of a wrist. #}
+               does not exist at all when nothing is. #}
             {% set ns2 = namespace(alerts=[]) %}
 
             {% for s in states.sensor
@@ -243,14 +324,42 @@ template:
               "tiles": ns2.alerts[:6]
             } %}
 
-            {# Conditional screens come FIRST so the thing that matters right now
-               is one swipe away, not five. #}
+            {# Conditional screens first, then Home, the rooms in walking
+               order, More, and Alerts last when it exists. #}
             {% set ns = namespace(screens=[]) %}
             {% if printing %}{% set ns.screens = ns.screens + [print] %}{% endif %}
             {% if at_door %}{% set ns.screens = ns.screens + [door] %}{% endif %}
             {% if not is_state('person.will_garza', 'home') %}
               {% set ns.screens = ns.screens + [away] %}
             {% endif %}
-            {% set ns.screens = ns.screens + [home, lights, scenes, house, more] %}
+            {% set ns.screens = ns.screens + [home, living, kitchen, dining, office, bedroom, basement, garage, more] %}
             {% if ns2.alerts | count > 0 %}{% set ns.screens = ns.screens + [alerts] %}{% endif %}
             {{ ns.screens }}
+
+# "All off" for a room, as a script rather than one service call: the fire
+# and vibey loops put the bulbs back to warm white as they exit, so turning
+# the lights off in the same breath as the loops loses the race.
+script:
+  pebble_living_off:
+    alias: Living Room all off (watch)
+    icon: mdi:lightbulb-group-off
+    mode: restart
+    sequence:
+      - action: input_boolean.turn_off
+        target:
+          entity_id:
+            - input_boolean.living_room_fire
+            - input_boolean.living_room_vibey
+      - wait_template: "{{ is_state('script.living_room_fire', 'off') }}"
+        timeout: "00:00:08"
+        continue_on_timeout: true
+      - delay: "00:00:03"
+      - action: light.turn_off
+        target:
+          entity_id:
+            - light.living_room_lights
+            - light.living_room_banker_s_lamp
+            - light.living_room_dome_lamp
+            - light.h14c1_2
+            - light.living_room_table_lamp
+            - light.living_room_credenza_bulb
