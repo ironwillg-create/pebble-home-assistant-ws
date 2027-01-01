@@ -858,6 +858,7 @@ class DashboardPage extends BasePage {
         return new UI.Menu({
             status: false, backgroundColor: 'black', textColor: 'white',
             highlightBackgroundColor: 'white', highlightTextColor: 'black',
+            // color-ok: the watch's fixed 64-colour palette, GColorDarkGreen as in simply_dash.c; there are no theme tokens here
             sections: [{ title: title, backgroundColor: '#005500', textColor: 'white', items: items }]
         });
     }
