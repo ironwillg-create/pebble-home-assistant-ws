@@ -67,5 +67,6 @@ enum Command {
   CommandAudioStop,
   CommandAudioAck,
   CommandAudioState,
+  CommandDash,
   NumCommands,
 };

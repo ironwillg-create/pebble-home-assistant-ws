@@ -437,7 +437,7 @@ function showToDoList(entity_id) {
                                 helpers.log_message(`Error adding new item: ${JSON.stringify(error)}`);
                             }
                         );
-                    });
+                    }, { title: 'Add item', verb: 'ADD' });
                 }
             });
         }
@@ -788,7 +788,7 @@ function showToDoItemMenu(entity_id, item) {
                             helpers.log_message(`Error updating item name: ${JSON.stringify(error)}`);
                         }
                     );
-                });
+                }, { title: 'Edit item', verb: 'SAVE' });
             } : undefined
         });
 
@@ -1036,7 +1036,7 @@ function startToDoItemDescriptionDictation(entity_id, item) {
                 helpers.log_message(`Error updating item description: ${JSON.stringify(error)}`);
             }
         );
-    });
+    }, { title: 'Description', verb: 'SAVE' });
 }
 
 let entityListMenu = null;

@@ -3,6 +3,7 @@
 #include "simply_window.h"
 #include "simply_res.h"
 #include "simply_msg.h"
+#include "simply_dash.h"
 #include "simply_window_stack.h"
 
 #include "simply.h"
@@ -575,6 +576,7 @@ static void window_disappear(Window *window) {
 static void window_unload(Window *window) {
   SimplyStage *self = window_get_user_data(window);
 
+  simply_dash_unload();
   layer_destroy(self->stage_layer.layer);
   self->window.layer = self->stage_layer.layer = NULL;
 

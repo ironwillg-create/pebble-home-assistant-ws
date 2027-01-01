@@ -22,47 +22,58 @@
  *           action: toggle
  *           confirm: true
  *
- * Tiles with an `entity` render live state and colour from it. Tiles without one
- * are pure shortcuts. Every tile is reachable three ways: tap it, or move the
- * selection with up/down and press select. Touch is additive, never the only way
- * in, because the emulator cannot inject touch events and because buttons still
- * work with gloves on.
+ * Tiles with an `entity` render live state from it. Tiles without one are pure shortcuts. The tile keys
+ * are documented at the top of examples/pebble_dashboard.yaml.
+ *
+ * Since 3.0 the watch draws the dashboard itself (src/simply/simply_dash.c): this page sends one packet
+ * per room and then one small packet per tile that changed. That is what lets rooms slide and lamps
+ * animate, and it is why nothing here creates UI elements except the "no dashboard" message.
+ *
+ * A press is never reported as done because Home Assistant accepted it. It shows as waiting until the
+ * entity's state really changes, and as "No reply" or "Failed" when it does not.
+ *
+ * Every tile is reachable by touch and by buttons alone.
  */
 var UI = require('ui');
 var Vector2 = require('vector2');
-var Feature = require('platform/feature');
 var Vibe = require('ui/vibe');
 var AppState = require('app/AppState');
-var Constants = require('app/Constants');
 var helpers = require('app/helpers');
 var BasePage = require('app/pages/BasePage');
+var simply = require('ui/simply');
+var KIND = { control: 0, light: 1, reading: 2, action: 3 };
+var ST = { off: 0, on: 1, offline: 2, alert: 3, armed: 4, pendOn: 5, pendOff: 6, failed: 7, noReply: 8 };
+var ICONS = {"lamp": 0, "ceiling-light": 1, "fire": 2, "movie-open": 3, "blinds-open": 4, "blinds": 5, "music": 6, "robot-vacuum": 7, "stove": 8, "fridge": 9, "snowflake": 10, "shield-home": 11, "server-network-off": 12, "monitor": 13, "flash": 14, "weather-night": 15, "book-open-variant": 16, "weather-sunset-up": 17, "thermometer": 18, "water-percent": 19, "washing-machine": 20, "tumble-dryer": 21, "garage": 22, "garage-open": 23, "light-flood-down": 24, "wifi": 25, "microphone": 26, "cellphone-sound": 27, "cog": 28, "bullhorn": 29, "power": 30, "palette": 31, "home": 32, "sofa": 33, "silverware-fork-knife": 34, "table-chair": 35, "desk": 36, "bed": 37, "stairs-down": 38, "car": 39, "dots-horizontal": 40, "alert": 41, "refresh": 42, "play": 43, "help": 44, "led-strip-variant": 45, "wall-sconce-flat": 46, "package-variant": 47, "format-list-bulleted": 48, "home-lightning-bolt": 49};
+var DOMAIN_ICON = { light: 'lamp', cover: 'blinds', media_player: 'music', vacuum: 'robot-vacuum', switch: 'power', input_boolean: 'power' };
+
+// Labels travel as plain ASCII: the watch draws them with system fonts and C strings.
+var str = function(out, s) {
+  s = String(s).replace(/[\u2018\u2019]/g, "'").replace(/\u00b0/g, '');
+  for (var i = 0; i < s.length; ++i) {
+    var c = s.charCodeAt(i);
+    if (c > 31 && c < 127) { out.push(c); }
+  }
+  out.push(0);
+};
 
 var DEFAULT_DASHBOARD_ENTITY = 'sensor.pebble_dashboard';
 
-var HEADER_H = 24;
-var GAP = 4;
+// The header the watch draws (HEADER_H in simply_dash.c). A tap on it opens the list of rooms.
+var HEADER_H = 30;
 
-// Thick enough to read at arm's length without shrinking the tile's usable
-// area; 2 px was reported as too subtle to find the cursor.
-var SELECT_BORDER = 4;
+// The most tiles one grid-full can hold (MAX_TILES in simply_dash.c).
+var MAX_COLS = 2;
+var MAX_ROWS = 3;
 
-// Rounded tiles. The C renderer fills rects with graphics_fill_rect(radius,
-// GCornersAll), so this costs nothing extra to draw.
-var TILE_RADIUS = 6;
+// How long the house gets to show that a press worked. A tile can ask for longer with `wait` (seconds).
+var REPLY_MS = 8000;
 
-// Screen position is shown as dots rather than "2/5": at this size a reader
-// takes in "which of these am I on" faster than they parse a fraction.
-var DOT_R = 3;
-var DOT_GAP = 9;
+// How long "Failed" or "No reply" stays on the tile.
+var VERDICT_MS = 5000;
 
 // How long an armed confirm tile stays armed before it forgets. Long enough to
 // press twice deliberately, short enough that a pocket press later does nothing.
 var CONFIRM_MS = 4000;
-
-// A room with more tiles than its grid holds scrolls DOWN inside the room, a
-// grid-full at a time, while left/right moves between rooms. The bar on the
-// right edge sits in the gap beside the tiles, so it costs no tile width.
-var SCROLLBAR_W = 3;
 
 // The screen the watch reopens on: the room you last used. HA can still claim
 // the opening screen for something urgent (a print, the doorbell, being away)
@@ -76,31 +87,6 @@ var rememberScreen = function(title) {
 
 var recallScreen = function() {
   try { return localStorage.getItem(LAST_SCREEN_KEY); } catch (e) { return null; }
-};
-
-var colours = {
-  bg: 'black',
-  // A dark header instead of the old bright blue bar: the tiles are the
-  // content, and a saturated strip across the top pulled the eye away from
-  // them and clashed with the green "on" state.
-  // Built around green rather than the teal/blue it started with. The Pebble
-  // palette is a fixed 64-colour cube, so these are the nearest members of it:
-  // asking for an arbitrary hex silently snaps to whatever is closest anyway.
-  header: Feature.color('#005500', 'black'),
-  headerText: Feature.color('white', 'white'),
-  headerAccent: Feature.color('#AAFF55', 'white'),
-  tile: Feature.color('#555555', 'black'),
-  tileOn: Feature.color('#00AA55', 'white'),
-  tileUnavailable: Feature.color('#AA0000', 'black'),
-  tileArmed: Feature.color('#FFAA00', 'white'),
-  error: Feature.color('#FF5500', 'black'),
-  text: Feature.color('white', 'white'),
-  textOn: Feature.color('white', 'black'),
-  // White reads against every tile state (grey off, green on, red
-  // unavailable, amber armed); a coloured frame vanished against whichever
-  // state happened to be near it.
-  select: Feature.color('white', 'white'),
-  textMuted: Feature.color('#AAAAAA', 'white'),
 };
 
 // States that mean "this thing is on right now". Everything else is treated as
@@ -134,9 +120,9 @@ var STATE_WORDS = {
   'open': 'Open',
   'closed': 'Shut',
   'docked': 'Docked',
-  'charging': 'Charge',
-  'cleaning': 'Clean',
-  'returning': 'Return',
+  'charging': 'Charging',
+  'cleaning': 'Cleaning',
+  'returning': 'Returning',
   'idle': 'Idle',
   'paused': 'Paused',
   'up': 'Up',
@@ -146,10 +132,6 @@ var STATE_WORDS = {
   'unavailable': '-',
   'unknown': '-',
 };
-
-// Anything wider than this in the big value font will clip, so the renderer
-// steps down a size rather than truncating mid-word.
-var VALUE_WIDE_CHARS = 7;
 
 var formatValue = function(raw, tile) {
   var value = (raw === undefined || raw === null) ? '' : String(raw);
@@ -172,6 +154,16 @@ var formatValue = function(raw, tile) {
   return value.replace(/_/g, ' ');
 };
 
+// Home Assistant's live updates carry seconds; every other page expects the ISO text the REST-style
+// state dump uses. Storing the raw number is what showed 1970 on detail pages.
+var isoTime = function(seconds) {
+  return new Date(seconds * 1000).toISOString();
+};
+
+var isLamp = function(tile) {
+  return !!tile.entity && (tile.lamp || tile.entity.indexOf('light.') === 0);
+};
+
 class DashboardPage extends BasePage {
     constructor(options) {
         super(options);
@@ -182,7 +174,6 @@ class DashboardPage extends BasePage {
         this.tileViews = [];
         this.armed = null;
         this.armedTimer = null;
-        this.headerText = null;
         // Until the wearer touches something, the opening screen follows HA's
         // default_screen (or the last room used) as fresh data arrives. The
         // first render usually comes from the phone's cache of the previous
@@ -190,12 +181,13 @@ class DashboardPage extends BasePage {
         this.userMoved = false;
         this.defaultKey = null;
         this.screensKey = null;
-        this.flashTimer = null;
+        this.pending = {};
+        this.watching = null;
     }
 
     createMenu() {
         var wind = new UI.Window({
-            backgroundColor: colours.bg,
+            backgroundColor: 'black',
             // Non-scrolling on purpose: Pebble.js does not report the scroll
             // offset back to JS, so on a scrolled window a tap coordinate could
             // not be mapped to the right tile.
@@ -214,7 +206,8 @@ class DashboardPage extends BasePage {
         wind.on('click', 'up', function() { self.moveSelection(-1); });
         wind.on('click', 'down', function() { self.moveSelection(1); });
         wind.on('click', 'select', function() { self.activate(self.tileIndex); });
-        wind.on('longClick', 'select', function() { self.reload(); });
+        wind.on('longClick', 'select', function() { self.details(); });
+        wind.on('click', 'back', function() { self.showRooms(); });
 
         // Touch. Registering these is also what powers the digitizer on.
         wind.on('tap', function(e) { self.onTap(e); });
@@ -228,17 +221,13 @@ class DashboardPage extends BasePage {
     onHide() {
         this.disarm();
         this.unsubscribe();
-        if (this.flashTimer) {
-            clearTimeout(this.flashTimer);
-            this.flashTimer = null;
-        }
+        this.watching = null;
     }
 
     /**
      * Pulls the screen definitions out of the configured HA entity's attributes.
      */
     loadScreens() {
-        var self = this;
         var appState = this.appState;
         var entityId = appState.dashboard_entity || DEFAULT_DASHBOARD_ENTITY;
 
@@ -299,7 +288,9 @@ class DashboardPage extends BasePage {
         var StateService = require('app/StateService');
         Vibe.vibrate('short');
         StateService.refresh(function() {
+            self.watching = null;
             self.loadScreens();
+            self.flash('Up to date', false);
         });
     }
 
@@ -312,7 +303,7 @@ class DashboardPage extends BasePage {
             size: new Vector2(size.x - 12, size.y - 40),
             text: 'No dashboard found.\n\nAdd ' + entityId + ' in Home Assistant with a `screens` attribute.',
             font: 'gothic-18',
-            color: colours.text,
+            color: 'white',
             textAlign: 'left',
         });
         wind.add(text);
@@ -326,7 +317,6 @@ class DashboardPage extends BasePage {
             wind.remove(items[i]);
         }
         this.tileViews = [];
-        this.headerText = null;
     }
 
     currentScreen() {
@@ -369,161 +359,104 @@ class DashboardPage extends BasePage {
             var c = parseInt(parts[0], 10);
             var r = parseInt(parts[1], 10);
             if (c > 0 && r > 0) {
-                cols = c;
-                rows = r;
+                cols = Math.min(c, MAX_COLS);
+                rows = Math.min(r, MAX_ROWS);
             }
         }
         return { cols: cols, rows: rows };
     }
 
-    render() {
-        this.clearElements();
-
-        var wind = this.menu;
+    render(dir) {
         var screen = this.currentScreen();
         if (!screen) { return; }
-
-        var size = wind.size();
-        var grid = this.gridFor(screen);
-        var perPage = grid.cols * grid.rows;
-        var allTiles = screen.tiles || [];
-        var pages = Math.max(1, Math.ceil(allTiles.length / perPage));
-        if (this.pageIndex >= pages) { this.pageIndex = pages - 1; }
-        if (this.pageIndex < 0) { this.pageIndex = 0; }
-        var tiles = allTiles.slice(this.pageIndex * perPage, (this.pageIndex + 1) * perPage);
-
-        if (this.tileIndex >= tiles.length) {
-            this.tileIndex = 0;
-        }
-
-        // Header: title on the left, one dot per screen on the right. Dots beat
-        // "2/5" here - at a glance you read position from the filled dot
-        // without parsing a fraction - and they also advertise that there ARE
-        // other screens, which a number does less well.
-        var headerBg = new UI.Rect({
-            position: new Vector2(0, 0),
-            size: new Vector2(size.x, HEADER_H),
-            backgroundColor: colours.header,
-        });
-        wind.add(headerBg);
-
-        var dotsWidth = (this.screens.length > 1)
-            ? this.screens.length * DOT_GAP + 4 : 0;
-
-        this.headerText = new UI.Text({
-            position: new Vector2(6, 2),
-            size: new Vector2(size.x - 12 - dotsWidth, HEADER_H),
-            text: screen.title || 'Dashboard',
-            font: 'gothic-18-bold',
-            color: colours.headerText,
-            textAlign: 'left',
-        });
-        wind.add(this.headerText);
-
-        if (this.screens.length > 1) {
-            var dotsX = size.x - dotsWidth;
-            for (var d = 0; d < this.screens.length; ++d) {
-                var isHere = (d === this.screenIndex);
-                wind.add(new UI.Circle({
-                    position: new Vector2(dotsX + d * DOT_GAP + DOT_R, HEADER_H / 2),
-                    radius: isHere ? DOT_R : DOT_R - 1,
-                    backgroundColor: isHere ? colours.headerAccent : colours.textMuted,
-                }));
-            }
-        }
-
-        var gridH = size.y - HEADER_H;
-        var tileW = Math.floor((size.x - GAP * (grid.cols + 1)) / grid.cols);
-        var tileH = Math.floor((gridH - GAP * (grid.rows + 1)) / grid.rows);
-
+        var grid = this.gridFor(screen), perPage = grid.cols * grid.rows, all = screen.tiles || [];
+        var pages = Math.max(1, Math.ceil(all.length / perPage));
+        this.pageIndex = Math.max(0, Math.min(this.pageIndex, pages - 1));
+        var tiles = all.slice(this.pageIndex * perPage, (this.pageIndex + 1) * perPage);
+        if (this.tileIndex >= tiles.length) { this.tileIndex = 0; }
+        this.tileViews = tiles.map(function(t) { return { tile: t, sent: null }; });
+        var n = this.screens.length, self = this;
+        var name = function(d) { return n > 1 ? (self.screens[(self.screenIndex + d + n) % n].title || '') : ''; };
+        var out = [1, (dir || 0) & 255, this.screenIndex, n, this.pageIndex, pages, grid.cols, grid.rows, this.tileIndex, tiles.length];
+        str(out, name(-1)); str(out, screen.title || 'Home'); str(out, name(1));
         for (var i = 0; i < tiles.length; ++i) {
-            var col = i % grid.cols;
-            var row = Math.floor(i / grid.cols);
-            var x = GAP + col * (tileW + GAP);
-            var y = HEADER_H + GAP + row * (tileH + GAP);
+            var e = this.encodeTile(i);
+            this.tileViews[i].sent = e.join();
+            out = out.concat(e);
+        }
+        this.sentSelection = this.tileIndex;
+        simply.impl.dash(out);
+    }
 
-            var rect = new UI.Rect({
-                position: new Vector2(x, y),
-                size: new Vector2(tileW, tileH),
-                backgroundColor: colours.tile,
-                borderColor: 'clear',
-                borderWidth: 0,
-                // Set at construction because Rect exposes no radius accessor;
-                // tiles are rebuilt on every render, so nothing needs to change
-                // it in place.
-                radius: TILE_RADIUS,
-            });
-            wind.add(rect);
+    /** What a tile looks like right now: [kind, icon, state, label, value]. */
+    encodeTile(i) {
+        var tile = this.tileViews[i].tile;
+        var dict = this.appState.ha_state_dict || {};
+        var entity = tile.entity ? dict[tile.entity] : null;
+        var domain = tile.entity ? tile.entity.split('.')[0] : '';
+        var kind = tile.type === 'value' || tile.type === 'status' ? KIND.reading
+            : !tile.entity ? KIND.action : isLamp(tile) ? KIND.light : KIND.control;
+        var state = ST.off, value = '', raw = entity ? entity.state : 'unavailable';
+        var pending = this.pending[tile.entity];
 
-            var label = new UI.Text({
-                position: new Vector2(x + 4, y + 4),
-                size: new Vector2(tileW - 8, tileH - 8),
-                text: tiles[i].label || tiles[i].entity || '?',
-                font: 'gothic-18-bold',
-                color: colours.text,
-                textAlign: 'center',
-            });
-            wind.add(label);
-
-            // A value tile exists to be READ, so it inverts the usual
-            // hierarchy: the reading is the big text and the label shrinks to a
-            // caption above it. A toggle tile is the other way round, because
-            // there the thing you are aiming at is the name.
-            var isValue = (tiles[i].type === 'value');
-            var isStatus = (tiles[i].type === 'status');
-
-            if (isValue) {
-                label.font('gothic-14');
-                label.size(new Vector2(tileW - 6, 16));
-            } else if (isStatus) {
-                // A status tile carries no text but its name: the colour IS the
-                // reading. That is what lets 15 services fit on one screen,
-                // where a name-plus-value tile fits six.
-                label.font(tileH < 34 ? 'gothic-14' : 'gothic-18-bold');
-                label.position(new Vector2(x + 2, y + (tileH - 20) / 2));
-                label.size(new Vector2(tileW - 4, 22));
+        if (tile.count) {
+            var n = this.countOf(tile.count);
+            value = n ? n + (tile.unit || '') : 'None';
+            if (n && tile.alert) { state = ST.alert; }
+        } else if (tile.entity && isUnavailable(raw)) {
+            state = ST.offline;
+            value = 'Offline';
+        } else if (tile.entity) {
+            var attributes = entity.attributes || {};
+            value = formatValue(tile.attribute ? attributes[tile.attribute] : raw, tile);
+            if (tile.unit && !isNaN(parseFloat(value))) { value = Math.round(parseFloat(value)) + tile.unit; }
+            if (tile.type === 'status') { state = ST.alert; }
+            else if (tile.alert !== undefined && String(raw) === String(tile.alert)) { state = ST.alert; }
+            else if (kind !== KIND.reading && domain !== 'cover' && isOn(raw)) { state = ST.on; }
+            if (kind === KIND.light && raw === 'on' && attributes.brightness) {
+                value = Math.max(1, Math.round(attributes.brightness / 2.55)) + '%';
             }
-
-            var stateText = new UI.Text({
-                position: isValue ? new Vector2(x + 3, y + 16)
-                                  : new Vector2(x + 3, y + tileH - 20),
-                size: new Vector2(tileW - 6, isValue ? tileH - 18 : 18),
-                text: '',
-                font: isValue ? 'gothic-24-bold' : 'gothic-14',
-                color: colours.text,
-                textAlign: 'center',
-            });
-            wind.add(stateText);
-
-            this.tileViews.push({
-                tile: tiles[i],
-                rect: rect,
-                label: label,
-                stateText: stateText,
-            });
+            // A last-known reading whose source has gone quiet is marked as a guess.
+            var doubt = tile.doubt && dict[tile.doubt.entity];
+            if (doubt && String(doubt.state) === String(tile.doubt.state)) { value += '?'; }
         }
-
-        // Scroll bar: only when the room runs past one grid. The track is the
-        // whole grid height and the thumb is this page's share of it, so "there
-        // is more below" and "how far down am I" read at a glance.
-        if (pages > 1) {
-            var trackY = HEADER_H + GAP;
-            var trackH = gridH - GAP * 2;
-            var thumbH = Math.max(12, Math.floor(trackH / pages));
-            var thumbY = trackY + Math.floor((trackH - thumbH) * this.pageIndex / (pages - 1));
-            wind.add(new UI.Rect({
-                position: new Vector2(size.x - SCROLLBAR_W, trackY),
-                size: new Vector2(SCROLLBAR_W, trackH),
-                backgroundColor: colours.tile,
-            }));
-            wind.add(new UI.Rect({
-                position: new Vector2(size.x - SCROLLBAR_W, thumbY),
-                size: new Vector2(SCROLLBAR_W, thumbH),
-                backgroundColor: colours.headerAccent,
-            }));
+        if (pending && state !== ST.offline) {
+            state = pending.phase === 'sent' ? (pending.want === 'off' ? ST.pendOff : ST.pendOn)
+                : pending.phase === 'failed' ? ST.failed : ST.noReply;
         }
+        if (this.armed === i) { state = ST.armed; value = 'Again?'; }
 
-        this.refreshTiles();
+        var icon = ICONS[tile.icon] !== undefined ? ICONS[tile.icon] : ICONS[DOMAIN_ICON[domain] || 'play'];
+        var out = [kind, icon, state];
+        str(out, tile.label || tile.entity || '?');
+        str(out, value);
+        return out;
+    }
+
+    /**
+     * The numbers a tile can show with `count`: "lights" = lamps on in every room, "alerts" = how many
+     * tiles the Alerts screen has right now.
+     */
+    countOf(what) {
+        if (what === 'lights') { return this.lampsOn(this.screens); }
+        if (what === 'alerts') {
+            var at = this.indexOfScreen('Alerts');
+            return at === -1 ? 0 : (this.screens[at].tiles || []).length;
+        }
+        return 0;
+    }
+
+    /** Lamps on in these rooms, each once. A group counts only when its members have no tiles. */
+    lampsOn(screens) {
+        var dict = this.appState.ha_state_dict || {}, lamps = {};
+        screens.forEach(function(s) {
+            (s.tiles || []).forEach(function(t) { if (isLamp(t)) { lamps[t.entity] = true; } });
+        });
+        return Object.keys(lamps).filter(function(id) {
+            var e = dict[id], members = e && e.attributes && e.attributes.entity_id;
+            if (!e || e.state !== 'on') { return false; }
+            return !(Array.isArray(members) && members.some(function(m) { return lamps[m]; }));
+        }).length;
     }
 
     /**
@@ -553,136 +486,63 @@ class DashboardPage extends BasePage {
             this.tileIndex = this.tileViews.length - 1;
             this.refreshTiles();
         }
-        this.subscribeToScreen();
         return true;
     }
 
-    /**
-     * Repaints every tile from current entity state plus selection/armed state.
-     */
+    /** Sends only the tiles that changed. */
     refreshTiles() {
-        var stateDict = this.appState.ha_state_dict || {};
-
         for (var i = 0; i < this.tileViews.length; ++i) {
-            var view = this.tileViews[i];
-            var tile = view.tile;
-            var background = colours.tile;
-            var textColour = colours.text;
-            var stateLabel = '';
-
-            if (tile.entity) {
-                var entity = stateDict[tile.entity];
-                var state = entity ? entity.state : 'unavailable';
-                var raw = state;
-
-                // A value tile can show an attribute instead of the state, so
-                // "time left" can come off a printer without needing a template
-                // sensor per field.
-                if (tile.attribute && entity && entity.attributes) {
-                    var attr = entity.attributes[tile.attribute];
-                    raw = (attr === undefined || attr === null) ? '' : attr;
-                }
-
-                stateLabel = formatValue(raw, tile);
-                if (tile.unit && !isUnavailable(state) && stateLabel !== '-') {
-                    stateLabel += tile.unit;
-                }
-
-                if (tile.type === 'status') {
-                    // Green means healthy, red means not, grey means the
-                    // monitor itself has nothing to say. `ok` names the healthy
-                    // state; it defaults to the ones that already mean healthy.
-                    var okStates = tile.ok ? [String(tile.ok)] : ['up', 'on', 'ok', 'home', 'online'];
-                    if (isUnavailable(state)) {
-                        background = colours.tile;
-                        textColour = colours.textMuted;
-                    } else if (okStates.indexOf(String(state).toLowerCase()) !== -1) {
-                        background = colours.tileOn;
-                        textColour = colours.textOn;
-                    } else {
-                        background = colours.tileUnavailable;
-                    }
-                    stateLabel = '';
-                } else if (isUnavailable(state)) {
-                    background = colours.tileUnavailable;
-                } else if (tile.type === 'value') {
-                    // Readings are not "on"; colouring them green would imply a
-                    // state they do not have. `alert` marks the values that ARE
-                    // worth shouting about (a door left open, a service down).
-                    background = (tile.alert && String(state) === String(tile.alert))
-                        ? colours.tileUnavailable : colours.tile;
-                } else if (isOn(state)) {
-                    background = colours.tileOn;
-                    textColour = colours.textOn;
-                }
-
-                // Long words clip in the big value font, so step down a size
-                // rather than cutting a word in half.
-                if (tile.type === 'value') {
-                    view.stateText.font(stateLabel.length > VALUE_WIDE_CHARS
-                        ? 'gothic-18-bold' : 'gothic-24-bold');
-                }
-            }
-
-            if (this.armed === i) {
-                background = colours.tileArmed;
-                textColour = colours.textOn;
-                stateLabel = 'confirm?';
-            }
-
-            // Selection is a thick bright frame and nothing else.
-            //
-            // It used to also prefix the value with a caret. That character has
-            // no glyph in the watch's font, so every selected tile rendered a
-            // hollow box - the app's own font cannot be assumed to have
-            // anything outside plain ASCII, so nothing here uses a symbol.
-            //
-            // Deliberately NOT done by recolouring the tile: the background
-            // carries whether the thing is on or off, and overwriting it would
-            // make a selected lamp that is on look identical to one that is
-            // off. Selection is chrome; state is information.
-            var selected = (i === this.tileIndex);
-
-            // The label is deliberately quieter than the value, but only on the
-            // plain grey tile. Muted grey on a saturated green or red loses too
-            // much contrast to read at a glance, so a coloured tile gets a
-            // full-strength label.
-            var quietLabel = (background === colours.tile) && !selected;
-
-            view.rect.backgroundColor(background);
-            view.rect.borderColor(selected ? colours.select : 'clear');
-            view.rect.borderWidth(selected ? SELECT_BORDER : 0);
-            view.label.color(quietLabel ? colours.textMuted : textColour);
-            view.stateText.color(textColour);
-            view.stateText.text(stateLabel);
+            var e = this.encodeTile(i), key = e.join();
+            if (key !== this.tileViews[i].sent) { this.tileViews[i].sent = key; simply.impl.dash([2, i].concat(e)); }
         }
+        if (this.sentSelection !== this.tileIndex) { this.sentSelection = this.tileIndex; simply.impl.dash([3, this.tileIndex]); }
+    }
+
+    /** A press has been sent. Only a state change from Home Assistant ends it well. */
+    expect(entityId, want, waitMs) {
+        var self = this;
+        this.settle(entityId);
+        this.pending[entityId] = { want: want, phase: 'sent', timer: setTimeout(function() {
+            self.giveUp(entityId, 'silent');
+        }, waitMs || REPLY_MS) };
+        this.refreshTiles();
+    }
+
+    /** The house moved: whatever was waiting on this entity is over. */
+    settle(entityId) {
+        var p = this.pending[entityId];
+        if (p) { clearTimeout(p.timer); delete this.pending[entityId]; }
+        return !!p;
+    }
+
+    /** No change came. phase is 'failed' (Home Assistant said so) or 'silent'. */
+    giveUp(entityId, phase) {
+        var self = this, p = this.pending[entityId];
+        if (!p) { return; }
+        clearTimeout(p.timer); p.phase = phase;
+        Vibe.vibrate('double');
+        p.timer = setTimeout(function() { delete self.pending[entityId]; self.refreshTiles(); }, VERDICT_MS);
+        this.refreshTiles();
     }
 
     /**
-     * Live updates for exactly the entities on the visible screen.
+     * Live updates for every entity on every screen, so the list of rooms, the counts and the room you
+     * swipe to next are all current. Only changed tiles on the visible page go to the watch.
      */
     subscribeToScreen() {
         var self = this;
-        var ids = [];
-        for (var i = 0; i < this.tileViews.length; ++i) {
-            var entity = this.tileViews[i].tile.entity;
-            if (entity && ids.indexOf(entity) === -1) {
-                ids.push(entity);
-            }
-        }
+        // The dashboard entity itself is watched too, so screens Home Assistant adds or drops (Print
+        // while something is printing) show up without a refresh.
+        var ids = [this.appState.dashboard_entity || DEFAULT_DASHBOARD_ENTITY];
+        var add = function(id) { if (id && ids.indexOf(id) === -1) { ids.push(id); } };
+        this.screens.forEach(function(s) {
+            (s.tiles || []).forEach(function(t) { add(t.entity); add(t.via); add(t.doubt && t.doubt.entity); });
+        });
+        var key = ids.join();
+        if (key === this.watching) { return; }
+        this.unsubscribe();
+        this.watching = key;
 
-        // Watch the dashboard entity itself as well, so screens that HA adds or
-        // drops (a Print screen appearing when a print starts) show up without
-        // anyone pressing refresh.
-        var dashboardId = this.appState.dashboard_entity || DEFAULT_DASHBOARD_ENTITY;
-        if (ids.indexOf(dashboardId) === -1) {
-            ids.push(dashboardId);
-        }
-
-        if (!ids.length) {
-            this.unsubscribe();
-            return;
-        }
         // subscribe_entities speaks HA's compressed diff format, not whole
         // entities: `a` is the initial snapshot, `c` is a per-entity patch under
         // a "+" key, `r` is removals.
@@ -697,7 +557,7 @@ class DashboardPage extends BasePage {
                         entity_id: addedId,
                         state: added.s,
                         attributes: added.a || {},
-                        last_changed: added.lc,
+                        last_changed: added.lc ? isoTime(added.lc) : new Date().toISOString(),
                     });
                     changed = true;
                 }
@@ -705,14 +565,20 @@ class DashboardPage extends BasePage {
 
             if (ev.c) {
                 for (var changedId in ev.c) {
-                    var plus = ev.c[changedId]['+'] || {};
+                    var plus = ev.c[changedId]['+'] || {}, minus = ev.c[changedId]['-'] || {};
                     var stateDict = self.appState.ha_state_dict || {};
                     var cur = stateDict[changedId] || { entity_id: changedId, state: '', attributes: {} };
+                    // `a` holds only the attributes that changed; `-` names the ones that went away.
+                    var attributes = {}, name;
+                    for (name in cur.attributes) { attributes[name] = cur.attributes[name]; }
+                    for (name in (plus.a || {})) { attributes[name] = plus.a[name]; }
+                    (minus.a || []).forEach(function(gone) { delete attributes[gone]; });
+                    if (plus.s !== undefined && self.settle(changedId)) { Vibe.vibrate('short'); }
                     self.appState.setEntity(changedId, {
                         entity_id: changedId,
                         state: plus.s !== undefined ? plus.s : cur.state,
-                        attributes: plus.a !== undefined ? plus.a : cur.attributes,
-                        last_changed: plus.lc !== undefined ? plus.lc : cur.last_changed,
+                        attributes: attributes,
+                        last_changed: plus.lc !== undefined ? isoTime(plus.lc) : cur.last_changed,
                     });
                     changed = true;
                 }
@@ -816,42 +682,31 @@ class DashboardPage extends BasePage {
         // Backing up off the top of a room lands at the bottom of the previous
         // one, so the buttons walk every tile in order in both directions.
         this.pageIndex = selectLast ? this.pageCount() - 1 : 0;
-        this.render();
+        this.render(delta);
         var here = this.currentScreen();
         rememberScreen(here && here.title);
         if (selectLast && this.tileViews.length) {
             this.tileIndex = this.tileViews.length - 1;
             this.refreshTiles();
         }
-        this.subscribeToScreen();
     }
 
     onTap(e) {
-        var wind = this.menu;
-        var self = this;
-        // Ignore the header strip; only tiles are actionable.
-        if (e.position.y < HEADER_H) { return; }
+        var size = this.menu.size();
+        if (e.position.y < HEADER_H) { return this.showRooms(); }
 
-        var hit = wind.elementAt(e.position, function(element) {
-            return self.indexOfRect(element) !== -1;
-        });
-        if (!hit) { return; }
-
-        var index = this.indexOfRect(hit);
-        if (index === -1) { return; }
+        var grid = this.gridFor(this.currentScreen());
+        var col = Math.min(grid.cols - 1, Math.floor(e.position.x * grid.cols / size.x));
+        var row = Math.min(grid.rows - 1, Math.floor((e.position.y - HEADER_H) * grid.rows / (size.y - HEADER_H)));
+        var index = col + grid.cols * row;
+        if (index < 0 || index >= this.tileViews.length) { return; }
         this.userMoved = true;
 
         // A tap both moves the selection and fires, so the highlight always
         // agrees with what just happened.
         this.tileIndex = index;
+        this.refreshTiles();
         this.activate(index);
-    }
-
-    indexOfRect(element) {
-        for (var i = 0; i < this.tileViews.length; ++i) {
-            if (this.tileViews[i].rect === element) { return i; }
-        }
-        return -1;
     }
 
     onSwipe(e) {
@@ -859,10 +714,7 @@ class DashboardPage extends BasePage {
             case 'left':
                 return this.changeScreen(1);
             case 'right':
-                // Right is "back" everywhere else on this watch, so only page
-                // backwards when there is a previous screen to go to.
-                if (this.screenIndex > 0) { return this.changeScreen(-1); }
-                return this.menu.hide();
+                return this.changeScreen(-1);
             // Up and down scroll WITHIN the room; only left and right change
             // rooms, so a vertical flick never drops you somewhere else.
             // At either end of a room a vertical swipe does nothing.
@@ -892,10 +744,10 @@ class DashboardPage extends BasePage {
         var tile = view.tile;
 
         // A value tile is a readout. Firing something because a finger landed
-        // on a number would be the worst kind of surprise, so it does nothing
-        // unless it was explicitly given an action.
+        // on a number would be the worst kind of surprise, so without an action
+        // it only opens its own details.
         if (tile.type === 'value' && !tile.action) {
-            return;
+            return this.details();
         }
 
         // A status tile is a summary, so selecting it drills in rather than
@@ -903,9 +755,10 @@ class DashboardPage extends BasePage {
         // detail page tells you what. Safe as a default because opening a
         // read-only page cannot change anything.
         if (tile.type === 'status' && !tile.action && tile.entity) {
-            Vibe.vibrate('short');
-            return require('app/EntityService').show(tile.entity);
+            return this.details();
         }
+
+        if (this.refuseOffline(tile)) { return; }
 
         if (tile.confirm && this.armed !== index) {
             this.disarm();
@@ -959,6 +812,9 @@ class DashboardPage extends BasePage {
         if (domain === 'lock') {
             return { domain: domain, service: state === 'locked' ? 'unlock' : 'lock', data: data, target: target };
         }
+        if (domain === 'vacuum') {
+            return { domain: domain, service: state === 'cleaning' ? 'return_to_base' : 'start', data: data, target: target };
+        }
         if (domain === 'scene') {
             return { domain: domain, service: 'turn_on', data: data, target: target };
         }
@@ -968,30 +824,87 @@ class DashboardPage extends BasePage {
         return { domain: domain, service: 'toggle', data: data, target: target };
     }
 
-    /**
-     * Replaces the header text for a few seconds. A failed service call used to
-     * be a double buzz and a log line nobody can read on a wrist, which is
-     * indistinguishable from "the button does nothing".
-     */
+    /** Replaces the header text for a few seconds. The watch takes 34 characters. */
     flash(message, isError) {
-        var self = this;
-        if (!this.headerText) { return; }
+        var out = [4, isError ? 1 : 0];
+        str(out, String(message).substring(0, 34));
+        simply.impl.dash(out);
+    }
 
-        if (this.flashTimer) {
-            clearTimeout(this.flashTimer);
-            this.flashTimer = null;
-        }
+    /**
+     * Hold SELECT, or a press on a reading: what is behind this tile. A tile with a `more` list (the
+     * ceiling's Downlight, Ring and Both) offers those first.
+     */
+    details() {
+        var self = this, view = this.tileViews[this.tileIndex], tile = view && view.tile;
+        if (!tile) { return; }
+        var open = function() { require('app/EntityService').show(tile.entity); };
+        if (!tile.entity) { return this.flash(tile.label + ': press to run', false); }
+        if (!(this.appState.ha_state_dict || {})[tile.entity]) { return this.flash(tile.label + ' is not in the house', true); }
+        Vibe.vibrate('short');
+        if (!tile.more || !tile.more.length) { return open(); }
 
-        this.headerText.text(message);
-        this.headerText.color(isError ? colours.error : colours.headerAccent);
+        var menu = this.listMenu(tile.label, [{ title: isLamp(tile) ? 'Dim and color' : 'Details' }].concat(
+            tile.more.map(function(m) { return { title: m.label }; })));
+        menu.on('select', function(e) {
+            if (e.itemIndex === 0) { return open(); }
+            menu.hide();
+            self.fire(tile.more[e.itemIndex - 1]);
+        });
+        menu.show();
+    }
 
-        this.flashTimer = setTimeout(function() {
-            self.flashTimer = null;
-            if (!self.headerText) { return; }
-            var screen = self.currentScreen();
-            self.headerText.text(screen ? (screen.title || 'Dashboard') : 'Dashboard');
-            self.headerText.color(colours.headerText);
-        }, 3000);
+    listMenu(title, items) {
+        return new UI.Menu({
+            status: false, backgroundColor: 'black', textColor: 'white',
+            highlightBackgroundColor: 'white', highlightTextColor: 'black',
+            sections: [{ title: title, backgroundColor: '#005500', textColor: 'white', items: items }]
+        });
+    }
+
+    /**
+     * The list of rooms, one row each with what is going on in it. It takes the dashboard's place on
+     * the stack rather than sitting on top of it, so BACK from the list leaves the app.
+     */
+    showRooms() {
+        var self = this, dict = this.appState.ha_state_dict || {};
+        if (!this.screens.length) { return this.hide(); }
+        var rows = this.screens.map(function(s) {
+            var on = self.lampsOn([s]), offline = 0, lamps = 0, bits = [];
+            (s.tiles || []).forEach(function(t) {
+                if (isLamp(t)) { lamps++; }
+                if (t.entity && dict[t.entity] && isUnavailable(dict[t.entity].state)) { offline++; }
+            });
+            if (s.sub) { bits.push(s.sub); }
+            if (on) { bits.push(on + (on > 1 ? ' lights on' : ' light on')); }
+            if (offline) { bits.push(offline + ' offline'); }
+            if (!bits.length && lamps) { bits.push('Lights off'); }
+            return { title: s.title, subtitle: bits.join(', ') };
+        });
+        var menu = this.listMenu('Rooms', rows);
+        menu.on('select', function(e) {
+            self.disarm();
+            self.screenIndex = e.itemIndex;
+            self.pageIndex = 0;
+            self.tileIndex = 0;
+            self.userMoved = true;
+            rememberScreen(rows[e.itemIndex].title);
+            self.show();
+            menu.hide();
+        });
+        menu.on('show', function() { menu.selection(0, self.screenIndex); });
+        menu.show();
+        this.menu.hide();
+    }
+
+    /** Says so, and sends nothing, when the thing a tile acts on is offline. */
+    refuseOffline(tile) {
+        var dict = this.appState.ha_state_dict || {}, id = tile.via || tile.entity;
+        if (!id || (tile.action && tile.action.indexOf('app.') === 0)) { return false; }
+        if (dict[id] && !isUnavailable(dict[id].state)) { return false; }
+        Vibe.vibrate('double');
+        this.flash(tile.label + (tile.via ? ' control offline' : ' is offline'), true);
+        return true;
     }
 
     fire(tile) {
@@ -1015,22 +928,24 @@ class DashboardPage extends BasePage {
 
         helpers.log_message('Dashboard: ' + call.domain + '.' + call.service + ' ' + JSON.stringify(call.target));
 
+        // Something with a state of its own is watched until that state changes. Blinds report too
+        // unevenly for that, and scripts have nothing to watch, so those only say "sent".
+        var entityId = tile.entity, entity = (this.appState.ha_state_dict || {})[entityId];
+        var watched = !!entity && entityId.split('.')[0] !== 'cover';
+        if (watched) { this.expect(entityId, isOn(entity.state) ? 'off' : 'on', tile.wait ? tile.wait * 1000 : 0); }
+
         this.appState.haws.callService(
             call.domain,
             call.service,
             call.data,
             call.target,
-            function(data) {
-                Vibe.vibrate('short');
-                self.flash(tile.label || 'Sent', false);
+            function() {
+                if (!watched) { Vibe.vibrate('short'); self.flash(tile.label + ': sent', false); }
             },
             function(error) {
                 helpers.log_message('Dashboard: service call failed: ' + JSON.stringify(error));
-                Vibe.vibrate('double');
-                // Home Assistant's own message is far more useful than "it
-                // failed" - it names the unsupported service or bad entity.
-                var reason = (error && (error.message || error.code)) || 'failed';
-                self.flash(String(reason).substring(0, 40), true);
+                if (watched) { self.giveUp(entityId, 'failed'); } else { Vibe.vibrate('double'); }
+                self.flash(tile.label + ' did not work', true);
             }
         );
     }
@@ -1039,6 +954,8 @@ class DashboardPage extends BasePage {
      * App-level tile actions, addressed as "app.<name>" from the HA config.
      */
     appAction(name, tile) {
+        var self = this;
+        var here = function() { return 'Dashboard: ' + ((self.currentScreen() || {}).title || '?'); };
         switch (name) {
             case 'assist':
                 Vibe.vibrate('short');
@@ -1054,6 +971,16 @@ class DashboardPage extends BasePage {
                 return require('app/pages/SettingsMenuPage').showSettingsMenu();
             case 'refresh':
                 return this.reload();
+            case 'rooms':
+                return this.showRooms();
+            case 'screen':
+                // Jump to another screen by title, for a tile that summarises one.
+                var at = this.indexOfScreen((tile.data || {}).title);
+                if (at === -1) { return this.flash('Nothing to show', false); }
+                Vibe.vibrate('short');
+                return this.changeScreen(at - this.screenIndex);
+            case 'report':
+                return require('app/ReportService').start(here(), function(msg) { self.flash(msg, false); });
             case 'entity':
                 // "app.entity" opens the stock detail page for the tile's
                 // entity, which is the one part of the original app worth

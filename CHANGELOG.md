@@ -7,6 +7,44 @@ are documented here. Format follows [Keep a Changelog](https://keepachangelog.co
 Upstream releases are not repeated here; this file starts where the fork diverges
 (upstream 2.0).
 
+## [3.0] - 2026-12-31
+
+Session 261230-still-sand. Will: "go way deeper on the home assistant app ... animations to indicate that lights
+are turning on and off similar to the animations in the intake app ... easy to know where you are and navigate
+easily". Their picks from the emulator previews: the lamp animates inside its tile (1A), BACK opens the list of
+rooms and BACK again exits (2A), build it as shown (4A).
+
+### Added
+- **Lamps.** A light's tile holds a lamp. Its cord is pulled when you press; it lights or goes dark only when Home
+  Assistant reports the change, and shakes with a red X when the light did not answer.
+- **Where you are.** The room's name sits between its neighbours' names with a position bar, and rooms slide.
+- **The list of rooms**, on BACK or a tap on the header, with what is going on in each ("5 lights on, 1 offline").
+- **Hold SELECT** opens what is behind a tile: dim and color for lights, and for the two ceilings the Downlight,
+  Ring and Both modes that used to be three tiles each. It used to reload without saying so.
+- Home counts the lamps that are on and the problems in the house; both open what they count.
+- Voice AND typing for the Assistant, to-do items and problem reports, through pebble-shared's input screen
+  (scribe_dictate 3.2). Report is now a tile of its own.
+- Tile keys `icon`, `lamp`, `count`, `via`, `wait`, `doubt`, `more`, and `sub` on a screen; actions `app.rooms`,
+  `app.screen`, `app.report`. Documented at the top of `examples/pebble_dashboard.yaml`.
+
+### Changed
+- The watch draws the dashboard itself (`src/simply/simply_dash.c`, packet `CommandDash`). The phone sends a room
+  once and then only the tiles that changed.
+- Lamps are yellow, other things that are on are green, buttons are dark green, readings are outlined. Red means
+  trouble only; offline is dim and says "Offline".
+- Left and right loop in both directions. A swipe never leaves the app. Swipe right is back in the Assistant too.
+- The garage door is one tile. It shows "Shut?" while its sensor is out of touch.
+- The server monitors are off the watch (34 read "down"); their cleanup is 261230-tidy-holly.
+- Builds for the Time 2 only, with the mic SDK. The manifest declares Internet, LocalNetwork and WatchMicrophone.
+- Settings: "Confirm Dictation" is gone, the input screen always shows the words first.
+
+### Fixed
+- A press was reported as done when Home Assistant accepted it. An offline garage controller flashed a green
+  "Close" with nothing moving. Offline things now refuse and say so; silence becomes "No reply" after 8 s.
+- A change to one attribute wiped the entity's other attributes until the next refresh.
+- Detail pages opened from a tile dated everything 1970.
+- Pressing a tile for something Home Assistant no longer has crashed the phone script.
+
 ## [2.11] - 2026-12-07
 
 ### Changed

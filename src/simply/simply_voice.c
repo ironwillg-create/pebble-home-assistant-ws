@@ -1,19 +1,28 @@
 #include "simply_voice.h"
 
 #include "simply_msg.h"
+#include "simply_touch.h"
 
 #include "simply.h"
 
 #include <pebble.h>
 
-#if !defined(PBL_PLATFORM_APLITE)
+// Everything typed or said in this app goes through pebble-shared's input screen, the one every one of
+// our watch apps uses. scribe_dictate.h is a GENERATED copy: edit it in C:/PersonalCode/pebble-shared.
+// JS callers still use Voice.dictate() and get the finished text, whether it was spoken or typed.
+#include "scribe_dictate.h"
+
+// DictationSessionStatus values on the JS side (simply-pebble.js).
+#define STATUS_CANCELLED DictationSessionStatusFailureSystemAborted
+#define STATUS_BUSY 64
+
 typedef struct VoiceStartPacket VoiceStartPacket;
 
 struct __attribute__((__packed__)) VoiceStartPacket {
   Packet packet;
-  bool enable_confirmation;
+  bool enable_confirmation;   // unused: the input screen always shows the words before sending
+  char strings[];             // title, verb
 };
-
 
 typedef struct VoiceDataPacket VoiceDataPacket;
 
@@ -25,64 +34,52 @@ struct __attribute__((__packed__)) VoiceDataPacket {
 
 static SimplyVoice *s_voice;
 
-static bool send_voice_data(int status, char *transcription) {
-  // Handle NULL Case
-  if (transcription == NULL) {
-    return send_voice_data(DictationSessionStatusFailureSystemAborted, "");
+static bool send_voice_data(int status, const char *text) {
+  size_t text_length = strlen(text) + 1;
+  size_t packet_length = sizeof(VoiceDataPacket) + text_length;
+  VoiceDataPacket *packet = malloc(packet_length);
+  if (!packet) {
+    return false;
   }
-
-  // Handle success case
-  size_t transcription_length = strlen(transcription) + 1;
-  size_t packet_length = sizeof(VoiceDataPacket) + transcription_length;
-
-  uint8_t buffer[packet_length];
-  VoiceDataPacket *packet = (VoiceDataPacket *)buffer;
   *packet = (VoiceDataPacket) {
     .packet.type = CommandVoiceData,
     .packet.length = packet_length,
-    .status = (uint8_t) status,
+    .status = (int8_t) status,
   };
-
-  strncpy(packet->result, transcription, transcription_length);
-
-  return simply_msg_send_packet(&packet->packet);
+  memcpy(packet->result, text, text_length);
+  bool sent = simply_msg_send_packet(&packet->packet);
+  free(packet);
+  return sent;
 }
 
-// Define a callback for the dictation session
-static void dictation_session_callback(DictationSession *session, DictationSessionStatus status, 
-                                       char *transcription, void *context) {
+static void prv_done(const char *text, void *context) {
   s_voice->in_progress = false;
-
-  // Send the result
-  send_voice_data(status, transcription);
+  send_voice_data(text ? 0 : STATUS_CANCELLED, text ? text : "");
 }
 
-static void timer_callback_start_dictation(void *data) {
-  dictation_session_start(s_voice->session);
+static void prv_open(void *data) {
+  s_voice->timer = NULL;
+  sd_open_ex(&(SdOptions) {
+    .title = s_voice->title,
+    .verb = s_voice->verb,
+    .key = "",
+    .done = prv_done,
+  });
 }
-
 
 static void handle_voice_start_packet(Simply *simply, Packet *data) {
-  // Send an immediate response if there's already a dictation session in progress
-  // Status 64 = SessionAlreadyInProgress
   if (s_voice->in_progress) {
-    send_voice_data(64, "");
+    send_voice_data(STATUS_BUSY, "");
     return;
   }
+  const char *title = ((VoiceStartPacket *) data)->strings;
+  const char *verb = title + strlen(title) + 1;
+  strncpy(s_voice->title, title, sizeof(s_voice->title) - 1);
+  strncpy(s_voice->verb, verb, sizeof(s_voice->verb) - 1);
 
-  // Otherwise, start the timer as soon as possible
-  // (we start a timer so we can return true as quickly as possible)
+  // Opened from a timer so the message handler returns first.
   s_voice->in_progress = true;
-
-  VoiceStartPacket *packet = (VoiceStartPacket*) data;
-  dictation_session_enable_confirmation(s_voice->session, packet->enable_confirmation);
-  s_voice->timer = app_timer_register(0, timer_callback_start_dictation, NULL);
-}
-
-static void handle_voice_stop_packet(Simply *simply, Packet *data) {
-  // Stop the session and clear the in_progress flag
-  dictation_session_stop(s_voice->session);
-  s_voice->in_progress = false;
+  s_voice->timer = app_timer_register(0, prv_open, NULL);
 }
 
 bool simply_voice_handle_packet(Simply *simply, Packet *packet) {
@@ -91,11 +88,18 @@ bool simply_voice_handle_packet(Simply *simply, Packet *packet) {
       handle_voice_start_packet(simply, packet);
       return true;
     case CommandVoiceStop:
-      handle_voice_stop_packet(simply, packet);
-      return true;
+      return true;   // the screen belongs to the person holding it: it closes by Send or BACK
   }
 
   return false;
+}
+
+bool simply_voice_inbox(DictionaryIterator *iter) {
+  return sd_inbox(iter);
+}
+
+static void prv_focus(bool in_focus) {
+  sd_focus(in_focus);   // listening picks up again after a notification
 }
 
 SimplyVoice *simply_voice_create(Simply *simply) {
@@ -106,10 +110,12 @@ SimplyVoice *simply_voice_create(Simply *simply) {
   SimplyVoice *self = malloc(sizeof(*self));
   *self = (SimplyVoice) {
     .simply = simply,
-    .in_progress = false,
   };
 
-  self->session = dictation_session_create(SIMPLY_VOICE_BUFFER_LENGTH, dictation_session_callback, NULL);
+#ifdef SIMPLY_HAS_TOUCH
+  sd_touch_back = simply_touch_resume;
+#endif
+  app_focus_service_subscribe(prv_focus);
 
   s_voice = self;
   return self;
@@ -120,6 +126,7 @@ void simply_voice_destroy(SimplyVoice *self) {
     return;
   }
 
+  app_focus_service_unsubscribe();
   free(self);
   s_voice = NULL;
 }
@@ -127,4 +134,3 @@ void simply_voice_destroy(SimplyVoice *self) {
 bool simply_voice_dictation_in_progress() {
   return s_voice->in_progress;
 }
-#endif

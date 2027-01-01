@@ -6,6 +6,7 @@
 #include "simply_voice.h"
 #include "simply_res.h"
 #include "simply_stage.h"
+#include "simply_dash.h"
 #include "simply_menu.h"
 #include "simply_ui.h"
 #include "simply_window_stack.h"
@@ -24,8 +25,8 @@
 
 #define SEND_DELAY_MS 10
 
-static const size_t APP_MSG_SIZE_INBOUND = IF_APLITE_ELSE(1024, 2044);
-static const size_t APP_MSG_SIZE_OUTBOUND = 1024;
+static const size_t APP_MSG_SIZE_INBOUND = 2048   /* SD_INBOX_MIN; simply-pebble.js sends at most 2044 */;
+static const size_t APP_MSG_SIZE_OUTBOUND = 1700   /* a whole dictation: SD_TEXT_LEN plus headers */;
 
 typedef enum VibeType VibeType;
 
@@ -318,11 +319,14 @@ static void handle_packet(Simply *simply, Packet *packet) {
   if (simply_touch_handle_packet(simply, packet)) { return; }
   if (simply_audio_handle_packet(simply, packet)) { return; }
   if (simply_voice_handle_packet(simply, packet)) { return; }
+  if (simply_dash_handle_packet(simply, packet)) { return; }
   if (simply_menu_handle_packet(simply, packet)) { return; }
   if (simply_stage_handle_packet(simply, packet)) { return; }
 }
 
 static void received_callback(DictionaryIterator *iter, void *context) {
+  if (simply_voice_inbox(iter)) { return; }   // the shared input screen's own traffic
+
   // Check if this is a scroll message
   Tuple *scroll_y_tuple = dict_find(iter, MESSAGE_KEY_SCROLL_Y);
   if (scroll_y_tuple) {

@@ -1,7 +1,13 @@
 {
-  "appKeys": {},
+  "appKeys": {
+    "SD_REQ": 2000,
+    "SD_KIND": 2001,
+    "SD_TEXT": 2002,
+    "SD_META": 2003
+  },
   "capabilities": [
-    "configurable"
+    "configurable",
+    "microphone"
   ],
   "companyName": "skylar.tech",
   "longName": "Home Assistant WS",
@@ -182,23 +188,39 @@
         "file": "images/icon_script.png",
         "name": "IMAGE_ICON_SCRIPT",
         "type": "bitmap"
+      },
+      {
+        "type": "raw",
+        "name": "DASH_LAMP_TILE",
+        "file": "data/lamp_tile.bin"
+      },
+      {
+        "type": "raw",
+        "name": "DASH_ICONS",
+        "file": "data/icons.bin"
+      },
+      {
+        "type": "raw",
+        "name": "KB_WORDS",
+        "file": "data/kb_words.bin"
       }
     ]
   },
   "sdkVersion": "3",
   "shortName": "Home Assistant",
   "targetPlatforms": [
-    "aplite",
-    "basalt",
-    "chalk",
-    "diorite",
     "emery"
   ],
   "uuid": "61ae3254-ce00-49db-aad8-23143f649b90",
   "versionCode": 1,
-  "versionLabel": "2.11",
+  "versionLabel": "3.0",
   "watchapp": {
     "hiddenApp": false,
     "watchface": false
-  }
+  },
+  "usesPermissions": [
+    "Internet",
+    "LocalNetwork",
+    "WatchMicrophone"
+  ]
 }

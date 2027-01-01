@@ -280,6 +280,14 @@ ConnectionService.init({
     onAuthOk: on_auth_ok
 });
 
+// === Voice and typing ===
+// The phone half of the shared input screen (GENERATED copy, edit it in pebble-shared). It fetches its
+// Scribe key with the Jarvis token from Settings; with no token the watch's own dictation takes over.
+require('ui/scribe_dictate')({
+    keyUrl: 'https://voice.iccfloors.app/api/v2/watch/scribe-key',
+    token: function() { return appState.speech_token || ''; }
+});
+
 // === Start App ===
 SettingsManager.load();
 // Resend any "Report a problem" still waiting from an earlier launch.

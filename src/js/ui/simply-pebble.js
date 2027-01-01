@@ -792,6 +792,8 @@ var CalculateTextSizeResponsePacket = new struct([
 var VoiceDictationStartPacket = new struct([
   [Packet, 'packet'],
   ['bool', 'enableConfirmation'],
+  ['cstring', 'title'],
+  ['cstring', 'verb'],
 ]);
 
 var VoiceDictationStopPacket = new struct([
@@ -802,6 +804,12 @@ var VoiceDictationDataPacket = new struct([
   [Packet, 'packet'],
   ['int8', 'status'],
   ['cstring', 'transcription'],
+]);
+
+var DashPacket = new struct([
+  [Packet, 'packet'],
+  ['uint16', 'length'],
+  ['data', 'data'],
 ]);
 
 var CommandPackets = [
@@ -870,6 +878,7 @@ var CommandPackets = [
   AudioStopPacket,
   AudioAckPacket,
   AudioStatePacket,
+  DashPacket,
 ];
 
 // Mirrors TouchEventType in the SDK. Position updates are only sent when a
@@ -1250,11 +1259,15 @@ SimplyPebble.audioData = function(bytes) {
   SimplyPebble.sendPacket(AudioDataPacket.length(bytes.length).data(bytes));
 };
 
+SimplyPebble.dash = function(bytes) {
+  SimplyPebble.sendPacket(DashPacket.length(bytes.length).data(bytes));
+};
+
 SimplyPebble.audioStop = function() {
   SimplyPebble.sendPacket(AudioStopPacket);
 };
 
-SimplyPebble.voiceDictationStart = function(callback, enableConfirmation) {
+SimplyPebble.voiceDictationStart = function(callback, enableConfirmation, labels) {
   if (Platform.version() === 'aplite') {
     // If there is no microphone, call with an error event
     callback({
@@ -1275,7 +1288,11 @@ SimplyPebble.voiceDictationStart = function(callback, enableConfirmation) {
 
   // Set the callback and send the packet
   state.dictationCallback = callback;
-  SimplyPebble.sendPacket(VoiceDictationStartPacket.enableConfirmation(enableConfirmation));
+  labels = labels || {};
+  SimplyPebble.sendPacket(VoiceDictationStartPacket
+    .enableConfirmation(!!enableConfirmation)
+    .title(labels.title || 'Say it')
+    .verb(labels.verb || 'SEND'));
 };
 
 SimplyPebble.voiceDictationStop = function() {
@@ -1295,8 +1312,10 @@ SimplyPebble.onVoiceData = function(packet) {
       'transcription': packet.transcription(),
     };
     // Invoke and delete the callback
-    state.dictationCallback(e);
+    // (deleted first, so a callback may start the next dictation)
+    var callback = state.dictationCallback;
     delete state.dictationCallback;
+    callback(e);
   }
 };
 
@@ -1718,6 +1737,7 @@ SimplyPebble.onPacket = function(buffer, offset) {
 
 SimplyPebble.onAppMessage = function(e) {
   var data = e.payload[0];
+  if (!data) { return; }   // the shared input screen's messages (SD_*) carry no packet
 
   Packet._view = toArrayBuffer(data);
 

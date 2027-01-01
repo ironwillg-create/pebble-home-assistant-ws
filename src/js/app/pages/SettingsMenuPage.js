@@ -224,17 +224,6 @@ function showVoiceAssistantSettings() {
                 showVoicePipelineMenu();
             }
         });
-
-        // Confirm Dictate setting
-        voiceSettingsMenu.item(0, menuIndex++, {
-            title: "Confirm Dictation",
-            subtitle: appState.voice_confirm ? "True" : "False",
-            on_click: function(e) {
-                appState.voice_confirm = !appState.voice_confirm;
-                Settings.option('voice_confirm', appState.voice_confirm);
-                updateMenuItems();
-            }
-        });
     }
 
     voiceSettingsMenu.on('show', updateMenuItems);

@@ -32,6 +32,7 @@ struct SimplyTouch {
 
 SimplyTouch *simply_touch_create(Simply *simply);
 void simply_touch_destroy(SimplyTouch *self);
+void simply_touch_resume(void);
 
 bool simply_touch_handle_packet(Simply *simply, Packet *packet);
 

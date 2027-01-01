@@ -64,7 +64,7 @@ var ReportService = {
                 screen: screen,
                 log: helpers.recent_events().join('\n')
             }, set);
-        });
+        }, { title: 'Report a problem' });
     },
 
     /** Resend anything left in the outbox. Called once at launch. */

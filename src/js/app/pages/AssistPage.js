@@ -190,6 +190,11 @@ class AssistPage extends BasePage {
             SettingsMenuPage.showVoicePipelineMenu();
         });
 
+        // Swipe right is back everywhere else on this watch.
+        this.assistWindow.on('swipe', function(e) {
+            if (e.direction === 'right') { self.assistWindow.hide(); }
+        });
+
         this.assistWindow.on('show', function() {
             self.startAssist();
         });
@@ -667,7 +672,7 @@ class AssistPage extends BasePage {
                     }
                 );
             });
-        });
+        }, { title: 'Assistant' });
     }
 }
 

@@ -163,6 +163,14 @@ static void set_subscribe(SimplyTouch *self, bool subscribe) {
   self->subscribed = subscribe;
 }
 
+// The shared input screen borrows the touch service while it is open and calls this when it closes.
+void simply_touch_resume(void) {
+  s_is_down = false;
+  if (s_touch && s_touch->subscribed) {
+    touch_service_subscribe(handle_touch, NULL);
+  }
+}
+
 static void handle_touch_config_packet(Simply *simply, Packet *data) {
   TouchConfigPacket *packet = (TouchConfigPacket*) data;
   if (!simply->touch) {

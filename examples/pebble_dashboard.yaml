@@ -15,32 +15,52 @@
 #   fridge door open, an ICC service down) or a control you actually press.
 #
 # Tile keys:
-#   label      (required) text on the tile
-#   entity     optional; shows live state and colours from it
-#   type       optional; "value" = a readout, big text, inert when tapped
-#   attribute  optional; with type "value", show this attribute not the state
+#   label      (required) text on the tile, about 9 letters
+#   entity     optional; shows its live state
+#   icon       optional; one of ICONS in src/js/app/pages/DashboardPage.js
+#   type       optional; "value" = a reading, outlined in black. Pressing it
+#              opens its details, or runs `action` when it has one.
+#              "status" = a problem, in red; pressing it opens its details
+#   lamp       optional; true = a switch that is really a light, drawn as one
+#   attribute  optional; show this attribute instead of the state
 #   map        optional; {raw_state: "Display"} overrides the built-in wording
-#   alert      optional; with type "value", this state paints the tile red
+#   alert      optional; this state paints the tile red. With `count`, any
+#              number above zero does
 #   unit       optional; appended to the displayed value
+#   count      optional; "lights" = lamps on in all rooms, "alerts" = how many
+#              tiles the Alerts screen has
 #   action     optional; "toggle" (default with an entity), "domain.service",
-#              or "app.*" to drive the watchapp itself
+#              or "app.*" to drive the watchapp itself: app.assist, app.report,
+#              app.settings, app.refresh, app.rooms, app.menu, app.entity, and
+#              app.screen with data: {title: "Alerts"}
 #   target     optional; passed to the service call
+#   data       optional; service data
 #   confirm    optional; true = arm on first press, fire on the second
+#   via        optional; the entity that does the work when it is not `entity`.
+#              When it is offline the tile says so and sends nothing
+#   wait       optional; seconds before "No reply" (default 8)
+#   doubt      optional; {entity, state}: while that is true the value gets a
+#              "?", because it is only the last thing we heard
+#   more       optional; list of {label, action, data, target}, offered when
+#              SELECT is held on the tile, under its dim and color screen
 #
-# layout is "COLSxROWS" and is ONE grid-full. A screen may carry more tiles
-# than that: the watch (2.11+) scrolls them up and down inside the screen,
-# with a bar on the right edge, while left/right moves between screens.
+# A screen may also have `sub`, its line in the list of rooms.
 #
-# ROOMS (2026-12-07, session 261206-azure-lagoon): the screens are rooms, not
-# kinds of thing. Swipe to the room you are in and everything for it is there:
-# its lights, blinds, scenes and music, most-used first. The watch reopens on
-# the room you last used; default_screen only names a screen when something
-# urgent should take over (a print, the doorbell, being away, the garage open)
-# and is empty otherwise.
+# A press shows three dots until Home Assistant reports the change, and then
+# the change itself. It says "Failed" or "No reply" when the change never came.
 #
-# LABEL LENGTH: a 3-column status tile is about 62 px wide and fits roughly six
-# characters at gothic-14. Longer labels wrap and the second line is clipped, so
-# keep dense-grid labels short rather than relying on it fitting.
+# layout is "COLSxROWS", at most 2x3, and is ONE page. More tiles than that
+# scroll up and down inside the screen; left and right move between screens.
+#
+# ROOMS (2026-12-07, session 261206-azure-lagoon; redrawn 2026-12-31, session
+# 261230-still-sand): the screens are rooms, not kinds of thing. The watch
+# reopens on the room you last used; default_screen only names a screen when
+# something urgent should take over (a print, the doorbell, being away, the
+# garage open) and is empty otherwise.
+#
+# ALERTS are about the house only. The server monitors left the watch on
+# 2026-12-31 (34 of them read "down" and buried everything else); their cleanup
+# is session 261230-tidy-holly.
 
 template:
   - sensor:
@@ -92,49 +112,74 @@ template:
                           or is_state('binary_sensor.worthington_doorbell_person_detected', 'on')
                           or is_state('binary_sensor.worthington_doorbell_package_delivered', 'on') %}
 
-            {# Home: the exceptions worth catching, none of them published
-               anywhere else on your wrist. #}
+            {# Alerts: built from whatever is actually wrong right now, and it
+               does not exist at all when nothing is. #}
+            {% set ns2 = namespace(alerts=[]) %}
+
+            {% set checks = [
+              ('binary_sensor.kitchen_refrigerator_fridge_door',  'on',  'Fridge', 'fridge'),
+              ('binary_sensor.kitchen_refrigerator_freezer_door', 'on',  'Freezer', 'snowflake'),
+              ('sensor.kitchen_range_machine_state',              'run', 'Oven', 'stove'),
+              ('sensor.car_battery_status',                       'low', 'Car batt', 'car'),
+              ('binary_sensor.car_check_engine',                  'on',  'Engine', 'car'),
+              ('binary_sensor.roborock_s7_water_shortage',        'on',  'Vac water', 'robot-vacuum'),
+              ('binary_sensor.kitchen_refrigerator_filter_status','on',  'Filter', 'fridge')
+            ] %}
+            {% for entity, bad, label, icon in checks %}
+              {% if states(entity) == bad %}
+                {% set ns2.alerts = ns2.alerts + [{
+                  "label": label, "entity": entity, "type": "status", "icon": icon}] %}
+              {% endif %}
+            {% endfor %}
+
+            {% set alerts = {
+              "title": "Alerts",
+              "layout": "2x3",
+              "tiles": ns2.alerts
+            } %}
+
+            {# Home: what is going on in the house at a glance. #}
             {% set home = {
               "title": "Home",
+              "sub": (ns2.alerts | count ~ (" problem" if ns2.alerts | count == 1 else " problems")) if ns2.alerts | count > 0 else "All good",
               "layout": "2x3",
               "tiles": [
-                {"label": "Alarm",  "entity": "alarm_control_panel.t802351025202f20", "type": "value"},
-                {"label": "Oven",   "entity": "sensor.kitchen_range_machine_state", "type": "value",
-                 "map": {"ready": "Off", "run": "ON", "preheat": "Heat"}, "alert": "run"},
-                {"label": "Fridge", "entity": "binary_sensor.kitchen_refrigerator_fridge_door", "type": "value",
-                 "map": {"on": "OPEN", "off": "Shut"}, "alert": "on"},
-                {"label": "Freezer","entity": "binary_sensor.kitchen_refrigerator_freezer_door", "type": "value",
-                 "map": {"on": "OPEN", "off": "Shut"}, "alert": "on"},
-                {"label": "Vacuum", "entity": "vacuum.p10_pro_ultra", "type": "value"},
-                {"label": "Down",   "entity": "sensor.services_down", "type": "value",
-                 "map": {"0": "None"}, "alert": "1", "action": "app.entity"}
+                {"label": "Lights",   "type": "value", "count": "lights", "unit": " on", "icon": "lamp", "action": "app.rooms"},
+                {"label": "Garage",   "type": "value", "entity": "sensor.garage_door_stable_last_known_state", "icon": "garage",
+                 "map": {"closed": "Shut", "open": "OPEN", "partial_or_moving": "Part"}, "alert": "open",
+                 "doubt": {"entity": "sensor.garage_door_shelly_data_freshness", "state": "stale"}},
+                {"label": "Alarm",    "entity": "alarm_control_panel.t802351025202f20", "type": "value", "icon": "shield-home", "alert": "triggered"},
+                {"label": "Laundry",  "entity": "binary_sensor.washer_running", "type": "value", "icon": "washing-machine",
+                 "map": {"on": "Running", "off": "Idle"}},
+                {"label": "Vacuum",   "entity": "vacuum.p10_pro_ultra", "type": "value", "icon": "robot-vacuum", "alert": "error"},
+                {"label": "Problems", "type": "value", "count": "alerts", "alert": true, "icon": "alert",
+                 "action": "app.screen", "data": {"title": "Alerts"}}
               ]
             } %}
 
             {# ---------------- Rooms ----------------
-               Each room is one screen; past six tiles it scrolls down.
-               Order inside a room: the things you reach for most come first,
-               single lamps and ceiling modes further down. #}
+               Each room is one screen; past six tiles it scrolls down. The
+               things you reach for most come first. #}
 
             {% set living = {
               "title": "Living",
               "layout": "2x3",
               "tiles": [
-                {"label": "All off",  "action": "script.pebble_living_off"},
-                {"label": "Ceiling",  "entity": "light.living_room_lights"},
-                {"label": "Fire",     "entity": "input_boolean.living_room_fire"},
-                {"label": "Movie",    "action": "script.movie_time"},
+                {"label": "Ceiling",  "entity": "light.living_room_lights", "more": [
+                  {"label": "Downlight", "action": "script.lr_ceiling_set_mode", "data": {"target": "downlight"}},
+                  {"label": "Ring",      "action": "script.lr_ceiling_set_mode", "data": {"target": "ring"}},
+                  {"label": "Both",      "action": "script.lr_ceiling_set_mode", "data": {"target": "both"}}]},
+                {"label": "All off",  "action": "script.pebble_living_off", "icon": "power"},
+                {"label": "Fire",     "entity": "input_boolean.living_room_fire", "icon": "fire"},
+                {"label": "Movie",    "action": "script.movie_time", "icon": "movie-open"},
                 {"label": "Blinds",   "entity": "cover.living_room_blinds"},
                 {"label": "Music",    "entity": "media_player.wiim_mini", "action": "media_player.media_play_pause"},
-                {"label": "Bankers",  "entity": "light.living_room_banker_s_lamp"},
+                {"label": "Banker's", "entity": "light.living_room_banker_s_lamp"},
                 {"label": "Dome",     "entity": "light.living_room_dome_lamp"},
                 {"label": "Cone",     "entity": "light.h14c1_2"},
                 {"label": "Table",    "entity": "light.living_room_table_lamp"},
                 {"label": "Credenza", "entity": "light.living_room_credenza_bulb"},
-                {"label": "Vibey",    "entity": "input_boolean.living_room_vibey"},
-                {"label": "Downlight","action": "script.lr_ceiling_set_mode", "data": {"target": "downlight"}},
-                {"label": "Ring",     "action": "script.lr_ceiling_set_mode", "data": {"target": "ring"}},
-                {"label": "Both",     "action": "script.lr_ceiling_set_mode", "data": {"target": "both"}}
+                {"label": "Vibey",    "entity": "input_boolean.living_room_vibey", "icon": "palette"}
               ]
             } %}
 
@@ -142,25 +187,25 @@ template:
               "title": "Kitchen",
               "layout": "2x3",
               "tiles": [
-                {"label": "Range Lt", "entity": "light.kitchen_range_light"},
+                {"label": "Range",    "entity": "light.kitchen_range_light"},
                 {"label": "Blinds",   "entity": "cover.kitchen_blinds"},
-                {"label": "Oven",     "entity": "sensor.kitchen_range_machine_state", "type": "value",
+                {"label": "Oven",     "entity": "sensor.kitchen_range_machine_state", "type": "value", "icon": "stove",
                  "map": {"ready": "Off", "run": "ON", "preheat": "Heat"}, "alert": "run"},
-                {"label": "Fridge",   "entity": "binary_sensor.kitchen_refrigerator_fridge_door", "type": "value",
+                {"label": "Fridge",   "entity": "binary_sensor.kitchen_refrigerator_fridge_door", "type": "value", "icon": "fridge",
                  "map": {"on": "OPEN", "off": "Shut"}, "alert": "on"},
-                {"label": "Freezer",  "entity": "binary_sensor.kitchen_refrigerator_freezer_door", "type": "value",
+                {"label": "Freezer",  "entity": "binary_sensor.kitchen_refrigerator_freezer_door", "type": "value", "icon": "snowflake",
                  "map": {"on": "OPEN", "off": "Shut"}, "alert": "on"}
               ]
             } %}
 
             {% set dining = {
               "title": "Dining",
+              "sub": "Music, vacuum",
               "layout": "2x3",
               "tiles": [
                 {"label": "Music",    "entity": "media_player.dining_room_amp", "action": "media_player.media_play_pause"},
-                {"label": "Vacuum",   "entity": "vacuum.p10_pro_ultra", "type": "value"},
-                {"label": "Vac Start","entity": "vacuum.p10_pro_ultra", "action": "vacuum.start"},
-                {"label": "Vac Dock", "entity": "vacuum.p10_pro_ultra", "action": "vacuum.return_to_base"}
+                {"label": "Vacuum",   "entity": "vacuum.p10_pro_ultra", "wait": 30, "more": [
+                  {"label": "Send it home", "action": "vacuum.return_to_base", "target": {"entity_id": "vacuum.p10_pro_ultra"}}]}
               ]
             } %}
 
@@ -169,9 +214,9 @@ template:
               "layout": "2x3",
               "tiles": [
                 {"label": "Blinds",   "entity": "cover.third_reality_inc_3rsb015bz_cover_2"},
-                {"label": "Status Lt","entity": "light.office_office_status_light"},
-                {"label": "PCs",      "entity": "switch.computers_plug", "confirm": true},
-                {"label": "PC Power", "entity": "sensor.computers_plug_power", "type": "value", "unit": "W"}
+                {"label": "Status",   "entity": "light.office_office_status_light"},
+                {"label": "PCs",      "entity": "switch.computers_plug", "icon": "monitor", "confirm": true},
+                {"label": "Power",    "entity": "sensor.computers_plug_power", "type": "value", "unit": "W", "icon": "flash"}
               ]
             } %}
 
@@ -179,57 +224,56 @@ template:
               "title": "Bedroom",
               "layout": "2x3",
               "tiles": [
-                {"label": "Goodnight","action": "script.mbr_goodnight"},
-                {"label": "Ceiling",  "entity": "light.wall_dimmer_switch"},
+                {"label": "Ceiling",  "entity": "light.wall_dimmer_switch", "more": [
+                  {"label": "Downlight", "action": "script.mbr_lights_downlight"},
+                  {"label": "Ring",      "action": "script.mbr_lights_ring"},
+                  {"label": "Both",      "action": "script.mbr_lights_both"}]},
                 {"label": "Bedside",  "entity": "light.master_bedroom_bedside_lamps"},
+                {"label": "Goodnight","action": "script.mbr_goodnight", "icon": "weather-night"},
+                {"label": "Reading",  "action": "script.mbr_reading", "icon": "book-open-variant"},
                 {"label": "Blinds",   "entity": "cover.master_bedroom_blinds"},
-                {"label": "Reading",  "action": "script.mbr_reading"},
-                {"label": "Fire",     "entity": "input_boolean.bedside_fire"},
+                {"label": "Fire",     "entity": "input_boolean.bedside_fire", "icon": "fire"},
                 {"label": "Will",     "entity": "light.master_bedroom_will_beside_bulb"},
                 {"label": "Isabelle", "entity": "light.master_bedroom_isabelle_bedside_bulb"},
                 {"label": "Salt Lamp","entity": "light.master_bedroom_bedroom_ealt_lamp"},
-                {"label": "Vibey",    "entity": "input_boolean.master_bedroom_vibey"},
-                {"label": "Morning",  "action": "script.good_morning"},
-                {"label": "Temp",     "entity": "sensor.sonoff_temp_humidity_sensor_temperature", "type": "value", "unit": "F"},
-                {"label": "Downlight","action": "script.mbr_lights_downlight"},
-                {"label": "Ring",     "action": "script.mbr_lights_ring"},
-                {"label": "Both",     "action": "script.mbr_lights_both"}
+                {"label": "Vibey",    "entity": "input_boolean.master_bedroom_vibey", "icon": "palette"},
+                {"label": "Morning",  "action": "script.good_morning", "icon": "weather-sunset-up"},
+                {"label": "Temp",     "entity": "sensor.sonoff_temp_humidity_sensor_temperature", "type": "value", "unit": "F", "icon": "thermometer"}
               ]
             } %}
 
             {% set basement = {
               "title": "Basement",
+              "sub": "Laundry running" if is_state("binary_sensor.washer_running", "on") or is_state("binary_sensor.dryer_running", "on") else "Laundry idle",
               "layout": "2x3",
               "tiles": [
-                {"label": "Washer",   "entity": "binary_sensor.washer_running", "type": "value",
+                {"label": "Washer",   "entity": "binary_sensor.washer_running", "type": "value", "icon": "washing-machine",
                  "map": {"on": "Running", "off": "Idle"}},
-                {"label": "Dryer",    "entity": "binary_sensor.dryer_running", "type": "value",
+                {"label": "Dryer",    "entity": "binary_sensor.dryer_running", "type": "value", "icon": "tumble-dryer",
                  "map": {"on": "Running", "off": "Idle"}},
-                {"label": "Temp",     "entity": "sensor.sonoff_temp_humidity_sensor_temperature_2", "type": "value", "unit": "F"},
-                {"label": "Humidity", "entity": "sensor.sonoff_temp_humidity_sensor_humidity_2", "type": "value", "unit": "%"},
-                {"label": "Status Lt","entity": "light.basement_basement_status_light"}
+                {"label": "Temp",     "entity": "sensor.sonoff_temp_humidity_sensor_temperature_2", "type": "value", "unit": "F", "icon": "thermometer"},
+                {"label": "Humidity", "entity": "sensor.sonoff_temp_humidity_sensor_humidity_2", "type": "value", "unit": "%", "icon": "water-percent"},
+                {"label": "Status",   "entity": "light.basement_basement_status_light"}
               ]
             } %}
 
             {# Garage: the door state comes from the stable last-known sensor
-               rather than the raw MQTT one, so a sleeping Shelly reads "Shut"
-               instead of decaying to unknown; Data says whether to trust it.
-               Door controls confirm, because they move a physical door. #}
+               rather than the raw MQTT one, so a sleeping Shelly reads "Shut?"
+               instead of decaying to unknown. The door tile presses the
+               controller's trigger, so it opens or closes; it asks twice. #}
             {% set garage = {
               "title": "Garage",
+              "sub": "Door open" if is_state("sensor.garage_door_stable_last_known_state", "open") else "Door shut",
               "layout": "2x3",
               "tiles": [
-                {"label": "Door",     "entity": "sensor.garage_door_stable_last_known_state", "type": "value",
-                 "map": {"closed": "Shut", "open": "OPEN", "partial_or_moving": "Part"}, "alert": "open"},
-                {"label": "Close",    "entity": "cover.garage_door_controller_garage_door",
-                 "action": "cover.close_cover", "confirm": true},
+                {"label": "Door",     "entity": "sensor.garage_door_stable_last_known_state", "icon": "garage",
+                 "map": {"closed": "Shut", "open": "OPEN", "partial_or_moving": "Part"}, "alert": "open",
+                 "doubt": {"entity": "sensor.garage_door_shelly_data_freshness", "state": "stale"},
+                 "action": "button.press", "target": {"entity_id": "button.garage_door_controller_trigger"},
+                 "via": "button.garage_door_controller_trigger", "confirm": true, "wait": 40},
                 {"label": "Ceiling",  "entity": "light.garage_ceiling_lights"},
-                {"label": "Side Lts", "entity": "switch.garage_side_lights_one"},
-                {"label": "Back Wall","entity": "switch.garage_garage_back_wall_lights"},
-                {"label": "Toggle",   "action": "button.press",
-                 "target": {"entity_id": "button.garage_door_controller_trigger"}, "confirm": true},
-                {"label": "Data",     "entity": "sensor.garage_door_shelly_data_freshness", "type": "value",
-                 "map": {"fresh": "OK", "stale": "Old"}, "alert": "stale"}
+                {"label": "Side",     "entity": "switch.garage_side_lights_one", "lamp": true},
+                {"label": "Back Wall","entity": "switch.garage_garage_back_wall_lights", "lamp": true}
               ]
             } %}
 
@@ -237,10 +281,10 @@ template:
               "title": "Print",
               "layout": "2x3",
               "tiles": [
-                {"label": "Left",  "entity": "sensor.adventurer_5m_print_time_left", "type": "value"},
-                {"label": "ETA",   "entity": "sensor.adventurer_5m_print_eta",       "type": "value"},
-                {"label": "State", "entity": "sensor.adventurer_5m_current_print_state", "type": "value"},
-                {"label": "File",  "entity": "sensor.adventurer_5m_filename", "type": "value"},
+                {"label": "Left", "icon": "package-variant", "entity": "sensor.adventurer_5m_print_time_left", "type": "value"},
+                {"label": "ETA", "icon": "package-variant", "entity": "sensor.adventurer_5m_print_eta",       "type": "value"},
+                {"label": "State", "icon": "package-variant", "entity": "sensor.adventurer_5m_current_print_state", "type": "value"},
+                {"label": "File", "icon": "package-variant", "entity": "sensor.adventurer_5m_filename", "type": "value"},
                 {"label": "Pause", "action": "button.press",
                  "target": {"entity_id": "button.adventurer_5m_pause_print"}},
                 {"label": "Cancel", "action": "button.press",
@@ -251,77 +295,41 @@ template:
 
             {% set door = {
               "title": "Door",
-              "layout": "2x2",
+              "layout": "2x3",
               "tiles": [
-                {"label": "Person",  "entity": "binary_sensor.worthington_doorbell_person_detected",
+                {"label": "Person", "icon": "home",  "entity": "binary_sensor.worthington_doorbell_person_detected",
                  "type": "value", "map": {"on": "YES", "off": "No"}, "alert": "on"},
-                {"label": "Ringing", "entity": "binary_sensor.worthington_doorbell_ringing",
+                {"label": "Ringing", "icon": "bullhorn", "entity": "binary_sensor.worthington_doorbell_ringing",
                  "type": "value", "map": {"on": "YES", "off": "No"}, "alert": "on"},
-                {"label": "Package", "entity": "binary_sensor.worthington_doorbell_package_delivered",
+                {"label": "Package", "icon": "package-variant", "entity": "binary_sensor.worthington_doorbell_package_delivered",
                  "type": "value", "map": {"on": "YES", "off": "No"}, "alert": "on"},
-                {"label": "Alarm",   "entity": "alarm_control_panel.t802351025202f20", "type": "value"}
+                {"label": "Alarm", "icon": "shield-home", "entity": "alarm_control_panel.t802351025202f20", "type": "value"}
               ]
             } %}
 
             {% set away = {
               "title": "Away",
-              "layout": "2x2",
+              "layout": "2x3",
               "tiles": [
-                {"label": "Goodnight", "action": "script.mbr_goodnight"},
-                {"label": "Alarm",     "entity": "alarm_control_panel.t802351025202f20", "type": "value"},
+                {"label": "Goodnight", "action": "script.mbr_goodnight", "icon": "weather-night"},
+                {"label": "Alarm", "icon": "shield-home", "entity": "alarm_control_panel.t802351025202f20", "type": "value"},
                 {"label": "Oven",      "entity": "sensor.kitchen_range_machine_state", "type": "value",
-                 "map": {"ready": "Off", "run": "ON"}, "alert": "run"},
-                {"label": "Down",      "entity": "sensor.services_down", "type": "value",
-                 "map": {"0": "None"}, "alert": "1", "action": "app.entity"}
+                 "icon": "stove", "map": {"ready": "Off", "run": "ON"}, "alert": "run"}
               ]
             } %}
 
             {% set more = {
               "title": "More",
+              "sub": "Assistant, settings",
               "layout": "2x3",
               "tiles": [
-                {"label": "Assist",     "action": "app.assist"},
-                {"label": "Refresh",    "action": "app.refresh"},
-                {"label": "Find Phone", "action": "script.find_my_phone"},
-                {"label": "Guest WiFi", "entity": "switch.worthington_gardens_eero_guest_network", "confirm": true},
-                {"label": "Browse",     "action": "app.menu"},
-                {"label": "Settings",   "action": "app.settings"}
+                {"label": "Assistant",  "action": "app.assist", "icon": "microphone"},
+                {"label": "Find Phone", "action": "script.find_my_phone", "icon": "cellphone-sound"},
+                {"label": "Guest WiFi", "entity": "switch.worthington_gardens_eero_guest_network", "icon": "wifi", "confirm": true},
+                {"label": "Refresh",    "action": "app.refresh", "icon": "refresh"},
+                {"label": "Settings",   "action": "app.settings", "icon": "cog"},
+                {"label": "Report",     "action": "app.report", "icon": "bullhorn"}
               ]
-            } %}
-
-            {# Alerts: built from whatever is actually wrong right now, and it
-               does not exist at all when nothing is. #}
-            {% set ns2 = namespace(alerts=[]) %}
-
-            {% for s in states.sensor
-               if s.entity_id.endswith('_status')
-               and 'monitor_type' not in s.entity_id
-               and s.state == 'down' %}
-              {% set ns2.alerts = ns2.alerts + [{
-                "label": (s.name | replace('ICC ', '') | replace(' Status', ''))[:12],
-                "entity": s.entity_id, "type": "status"}] %}
-            {% endfor %}
-
-            {% set checks = [
-              ('binary_sensor.kitchen_refrigerator_fridge_door',  'on',  'Fridge'),
-              ('binary_sensor.kitchen_refrigerator_freezer_door', 'on',  'Freezer'),
-              ('sensor.kitchen_range_machine_state',              'run', 'Oven'),
-              ('sensor.car_battery_status',                       'low', 'Car Bat'),
-              ('binary_sensor.car_check_engine',                  'on',  'Engine'),
-              ('binary_sensor.roborock_s7_water_shortage',        'on',  'Vac H2O'),
-              ('binary_sensor.kitchen_refrigerator_filter_status','on',  'Filter')
-            ] %}
-            {% for entity, bad, label in checks %}
-              {% if states(entity) == bad %}
-                {% set ns2.alerts = ns2.alerts + [{
-                  "label": label, "entity": entity, "type": "status", "ok": "__never__"}] %}
-              {% endif %}
-            {% endfor %}
-
-            {% set alerts = {
-              "title": "Alerts",
-              "layout": "2x3",
-              "tiles": ns2.alerts[:6]
             } %}
 
             {# Conditional screens first, then Home, the rooms in walking
