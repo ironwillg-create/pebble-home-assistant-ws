@@ -21,7 +21,7 @@
  * deletes the highlighted sentence, hold DOWN edits its words (3.0; while
  * talking it deletes the newest sentence instead), and a
  * black strip offers UNDO for 4 s (UP or tap). UP walks up the sentences, or
- * opens the app's strip (opts.strip_open). Hold UP: one stock 15 s pass.
+ * opens the app's strip (opts.strip_open). Hold UP: the keyboard (3.6).
  * BACK: closes (opts.keep_on_back) or asks a second BACK before discarding.
  * Touch (3.0): the module's windows take the touch service while they are on
  * screen: tap a sentence, tap it again to edit its words, swipe one away, swipe
@@ -30,7 +30,8 @@
  *
  * Typing (3.1, Will's 1A, 261230-new-field): the Type key at the right end of the bottom bar
  * stops the mic and opens the `keyboard` module; what is typed joins the draft as a sentence of
- * its own. Touch only, like the keyboard. The rest of the bar still sends.
+ * its own. The rest of the bar still sends. Both keys are a finger high and sit above the watch's
+ * own "Listening" bar (3.6).
  *
  * Word editor (3.0, Will's 1A/2A, 261226-mild-falcon): UP/DOWN or a tap picks a
  * word, SELECT opens its fixes: up to three likely words (Jarvis watch_words.py,
@@ -77,10 +78,15 @@
 #define SD_SEND_ROW_H 30
 #define SD_UNDO_H 24
 #define SD_HINT_H 26
-#define SD_TYPE_W 58             /* the "Type" key at the right end of the bottom bar */
+#define SD_BAR_H 44              /* the bottom bar: two big keys, a finger high */
+#define SD_TYPE_W 96             /* the "Type" key, its right half */
 #define SD_TYPE_GAP 8            /* a tap between Send and Type does neither */
 #define SD_TYPE_MAX 400          /* bytes typed in one go; every app's outbox takes it */
+#ifdef LK_HEAD_H                 /* the app includes look.h first: this screen gets its header */
+#define SD_TITLE_H LK_HEAD_H
+#else
 #define SD_TITLE_H 24
+#endif
 #define SD_Q 8
 #define SD_WORDS 72              /* words of one sentence the editor can show */
 #define SD_ALTS 3
@@ -413,12 +419,18 @@ static void sd_draw(Layer *layer, GContext *ctx) {
 
 static void sd_title_draw(Layer *layer, GContext *ctx) {
   GRect b = layer_get_bounds(layer);
+#ifdef LK_HEAD_H
+  LkHead h = { .bg = LK_APP };
+  snprintf(h.title, sizeof h.title, "%s", s_sd.title ? s_sd.title : "Dictate");
+  lk_head_draw(ctx, b, &h);
+#else
   graphics_context_set_fill_color(ctx, GColorBlack);
   graphics_fill_rect(ctx, b, 0, GCornerNone);
   graphics_context_set_text_color(ctx, GColorWhite);
   graphics_draw_text(ctx, s_sd.title ? s_sd.title : "Dictate",
                      fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD), GRect(4, 0, b.size.w - 8, b.size.h),
                      GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+#endif
 }
 
 static void sd_set_hint(void) {
@@ -426,23 +438,23 @@ static void sd_set_hint(void) {
   bool has = sd_has_content();
   GColor bg = SD_HINT_BG;
   if (s_sd_listen) {
-    snprintf(s_sd_hint_text, sizeof(s_sd_hint_text), "SELECT: stop");
+    snprintf(s_sd_hint_text, sizeof(s_sd_hint_text), "SELECT:\nstop");
     bg = PBL_IF_COLOR_ELSE(GColorRed, GColorBlack);
   } else if (s_sd_finishing) {
     snprintf(s_sd_hint_text, sizeof(s_sd_hint_text), "Finishing...");
     bg = PBL_IF_COLOR_ELSE(GColorWindsorTan, GColorBlack);
   } else if (s_sd_back_armed) {
-    snprintf(s_sd_hint_text, sizeof(s_sd_hint_text), "BACK again to discard");
+    snprintf(s_sd_hint_text, sizeof(s_sd_hint_text), "BACK again\nto discard");
     bg = PBL_IF_COLOR_ELSE(GColorRed, GColorBlack);
   } else if (has && s_sd.banner && s_sd.banner(s_sd_hint_text, sizeof(s_sd_hint_text), &bg)) {
     /* the app's own word (FAILED - RETRY, DRAFT KEPT) */
   } else if (has && (s_sd_on_send || s_sd_total == 0)) {
-    snprintf(s_sd_hint_text, sizeof(s_sd_hint_text), "DOWN or tap: %s", sd_verb());
+    snprintf(s_sd_hint_text, sizeof(s_sd_hint_text), "DOWN or tap:\n%s", sd_verb());
     bg = PBL_IF_COLOR_ELSE(GColorDarkGreen, GColorBlack);
   } else if (has) {
-    snprintf(s_sd_hint_text, sizeof(s_sd_hint_text), "Hold DOWN: fix a word");
+    snprintf(s_sd_hint_text, sizeof(s_sd_hint_text), "Hold DOWN:\nfix a word");
   } else {
-    snprintf(s_sd_hint_text, sizeof(s_sd_hint_text), "SELECT: talk");
+    snprintf(s_sd_hint_text, sizeof(s_sd_hint_text), "SELECT:\ntalk");
   }
   text_layer_set_background_color(s_sd_hint, bg);
   text_layer_set_text(s_sd_hint, s_sd_hint_text);
@@ -867,11 +879,18 @@ static void sd_type_draw(Layer *layer, GContext *ctx) {
   graphics_context_set_fill_color(ctx, GColorBlack);
   graphics_fill_rect(ctx, b, 0, GCornerNone);
   graphics_context_set_fill_color(ctx, GColorWhite);
-  graphics_fill_rect(ctx, GRect(2, 2, b.size.w - 4, b.size.h - 4), 4, GCornersAll);
+  graphics_fill_rect(ctx, GRect(3, 3, b.size.w - 6, b.size.h - 6), 7, GCornersAll);
+  /* a little keyboard, then the word */
+  int x = 11, y = b.size.h / 2 - 9;
+  graphics_context_set_fill_color(ctx, GColorBlack);
+  graphics_fill_rect(ctx, GRect(x, y, 28, 19), 4, GCornersAll);
+  graphics_context_set_fill_color(ctx, GColorWhite);
+  for (int r = 0; r < 2; r++) for (int i = 0; i < 4; i++) graphics_fill_rect(ctx, GRect(x + 4 + i * 5 + r, y + 4 + r * 4, 3, 2), 0, GCornerNone);
+  graphics_fill_rect(ctx, GRect(x + 7, y + 13, 14, 2), 0, GCornerNone);
   graphics_context_set_text_color(ctx, GColorBlack);
-  graphics_draw_text(ctx, "Type", fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD),
-                     GRect(0, 0, b.size.w, b.size.h), GTextOverflowModeTrailingEllipsis,
-                     GTextAlignmentCenter, NULL);
+  graphics_draw_text(ctx, "Type", fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD),
+                     GRect(44, b.size.h / 2 - 17, b.size.w - 46, 30), GTextOverflowModeTrailingEllipsis,
+                     GTextAlignmentLeft, NULL);
 }
 
 /* ---- the word editor ------------------------------------------------------ */
@@ -1273,7 +1292,7 @@ static void sd_hold_down(ClickRecognizerRef r, void *ctx) {
   if (sd_editing()) sd_ed_open(s_sd_on_send ? sd_finished_rows() - 1 : s_sd_sel, 0);
 }
 
-static void sd_hold_up(ClickRecognizerRef r, void *ctx) { sd_btn(); sd_stock(); }
+static void sd_hold_up(ClickRecognizerRef r, void *ctx) { sd_btn(); vibes_short_pulse(); sd_type_open(); }   /* the keyboard, without the glass */
 
 static void sd_click_up(ClickRecognizerRef r, void *ctx) {
   sd_btn();
@@ -1470,6 +1489,18 @@ static void sd_touch_off(Window *w) {
 
 /* ---- the window ---------------------------------------------------------- */
 
+/* The watch lays its own "Listening" bar (26 px) over the bottom of the screen while the mic runs. It used to hide our
+ * keys exactly. They sit on top of it now, and come back down when it leaves. */
+static void sd_place(AnimationProgress p, void *ctx) {
+  if (!s_sd_win || !s_sd_type) return;
+  Layer *root = window_get_root_layer(s_sd_win);
+  GRect b = layer_get_bounds(root); int h = layer_get_unobstructed_bounds(root).size.h, top = sd_top_h();
+  layer_set_frame(s_sd_layer, GRect(0, top, b.size.w, h - SD_BAR_H - top));
+  layer_set_frame(text_layer_get_layer(s_sd_hint), GRect(0, h - SD_BAR_H, b.size.w - SD_TYPE_W, SD_BAR_H));
+  layer_set_frame(s_sd_type, GRect(b.size.w - SD_TYPE_W, h - SD_BAR_H, SD_TYPE_W, SD_BAR_H));
+}
+static void sd_placed(void *ctx) { sd_place(0, ctx); sd_refresh(); }
+
 static void sd_window_load(Window *w) {
   Layer *root = window_get_root_layer(w);
   GRect b = layer_get_bounds(root);
@@ -1478,21 +1509,23 @@ static void sd_window_load(Window *w) {
   s_sd_top = layer_create(GRect(0, 0, b.size.w, top));
   layer_set_update_proc(s_sd_top, s_sd.strip_draw ? s_sd.strip_draw : sd_title_draw);
   layer_add_child(root, s_sd_top);
-  s_sd_layer = layer_create(GRect(0, top, b.size.w, b.size.h - SD_HINT_H - top));
+  s_sd_layer = layer_create(GRect(0, top, b.size.w, b.size.h - SD_BAR_H - top));
   layer_set_update_proc(s_sd_layer, sd_draw);
   layer_add_child(root, s_sd_layer);
-  s_sd_hint = text_layer_create(GRect(0, b.size.h - SD_HINT_H, b.size.w - SD_TYPE_W, SD_HINT_H));
-  text_layer_set_font(s_sd_hint, fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD));
+  s_sd_hint = text_layer_create(GRect(0, b.size.h - SD_BAR_H, b.size.w - SD_TYPE_W, SD_BAR_H));
+  text_layer_set_font(s_sd_hint, fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD));
   text_layer_set_text_color(s_sd_hint, GColorWhite);
   text_layer_set_text_alignment(s_sd_hint, GTextAlignmentCenter);
   layer_add_child(root, text_layer_get_layer(s_sd_hint));
-  s_sd_type = layer_create(GRect(b.size.w - SD_TYPE_W, b.size.h - SD_HINT_H, SD_TYPE_W, SD_HINT_H));
+  s_sd_type = layer_create(GRect(b.size.w - SD_TYPE_W, b.size.h - SD_BAR_H, SD_TYPE_W, SD_BAR_H));
   layer_set_update_proc(s_sd_type, sd_type_draw);
   layer_add_child(root, s_sd_type);
+  unobstructed_area_service_subscribe((UnobstructedAreaHandlers){ .change = sd_place, .did_change = sd_placed }, NULL);
   sd_refresh();
 }
 
 static void sd_window_unload(Window *w) {
+  unobstructed_area_service_unsubscribe();
   /* Leaving ends a listen; what was already said still lands in the transcript. */
   if (mic_stream_to_phone_is_active()) {
     s_sd_mic_stopping = true;

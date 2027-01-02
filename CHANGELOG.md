@@ -7,6 +7,11 @@ are documented here. Format follows [Keep a Changelog](https://keepachangelog.co
 Upstream releases are not repeated here; this file starts where the fork diverges
 (upstream 2.0).
 
+## [3.0.1] - 2027-01-01
+
+### Changed
+- Shared module update (scribe_dictate) from pebble-shared@0995a0b.
+
 ## [3.0] - 2026-12-31
 
 Session 261230-still-sand. Will: "go way deeper on the home assistant app ... animations to indicate that lights
